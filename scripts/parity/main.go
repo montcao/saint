@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/montcao/saint/internal/claudeimage"
 	"io"
 	"math"
 	"os"
@@ -33,6 +34,7 @@ func execute(ctx context.Context, bin string, args ...string) (string, error) {
 type options struct {
 	stagedDemo                                             bool
 	stageRepo                                              string
+	hostAgentVersion, saintAgentVersion                    string
 	host, saint, target, repo, agent, ready, prefix, herdr string
 	timeout                                                time.Duration
 	runs                                                   int
@@ -49,6 +51,8 @@ func mainRun(args []string, out, errs io.Writer) int {
 	fs.BoolVar(&o.stagedDemo, "staged-demo-only", false, "run one long multiline staged diagnostic per side, then stop")
 	fs.StringVar(&o.stageRepo, "stage-repo", "", "explicit disposable repository shared at the same path in both panes; stage separate host-only and guest diagnostic scripts")
 	fs.BoolVar(&o.preflightOnly, "preflight-only", false, "check execution on one pane pair without running comparisons")
+	fs.StringVar(&o.hostAgentVersion, "host-agent-version", "", "observed version of the already-running host agent; never inferred from installed CLI")
+	fs.StringVar(&o.saintAgentVersion, "saint-agent-version", "", "verified guest version from session metadata/startup observation")
 	fs.StringVar(&o.host, "host-pane", "", "existing idle host agent pane (paired with -saint-pane)")
 	fs.StringVar(&o.saint, "saint-pane", "", "existing idle saint agent pane")
 	fs.StringVar(&o.target, "target-pane", os.Getenv("HERDR_PANE_ID"), "pane beside which to open two test panes")
@@ -117,6 +121,21 @@ func runLive(ctx context.Context, o options, reportPath string, out, errs io.Wri
 	var timings []latencyPair
 	d := driver{run: run, bin: o.herdr, timeout: o.timeout, prefix: o.prefix, timings: &timings}
 	report := runReport{Version: evidenceVersion, RunID: nonce(), Created: time.Now().UTC(), Agent: o.agent}
+	report.InstalledHostClaudeVersion = "unknown"
+	report.HostAgentVersion, report.SaintAgentVersion = o.hostAgentVersion, o.saintAgentVersion
+	if report.HostAgentVersion == "" {
+		report.HostAgentVersion = "unknown"
+	}
+	if report.SaintAgentVersion == "" {
+		report.SaintAgentVersion = "unknown"
+	}
+	if o.agent == "claude" {
+		if v, _, err := (claudeimage.Manager{}).Installed(ctx); err == nil {
+			report.InstalledHostClaudeVersion = v
+		}
+	}
+	fmt.Fprintf(out, "installed host Claude CLI: %s; observed running host agent: %s; observed guest agent: %s\n", report.InstalledHostClaudeVersion, report.HostAgentVersion, report.SaintAgentVersion)
+
 	for _, bin := range []string{o.herdr, "container"} {
 		bounded, done := context.WithTimeout(ctx, o.timeout)
 		version, err := run(bounded, bin, "--version")
@@ -235,6 +254,12 @@ func validateOptions(o options) error {
 	if o.preflightOnly && o.runs != 1 {
 		return errors.New("preflight-only requires one pane pair")
 	}
+	for _, v := range []string{o.hostAgentVersion, o.saintAgentVersion} {
+		if v != "" && !claudeimage.ValidVersion(v) {
+			return errors.New("observed agent versions must be exact stable numeric versions")
+		}
+	}
+
 	if o.runs < 1 || o.runs > 20 {
 		return errors.New("runs must be between 1 and 20")
 	}
