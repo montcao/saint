@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestBuilderResultDistinguishesRunningStoppedAndUnknown(t *testing.T) {
@@ -28,7 +29,9 @@ func TestBuilderResultDistinguishesRunningStoppedAndUnknown(t *testing.T) {
 			if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			got := builderResult(t.Context(), bin, root)
+			// A freshly written stub can take longer than builderCheckTimeout
+			// to start when the whole suite runs at once.
+			got := builderResultWithin(t.Context(), bin, root, 30*time.Second)
 			if got.OK != tc.ok || !strings.HasPrefix(got.Detail, tc.want) {
 				t.Fatalf("builder result = %+v", got)
 			}
@@ -37,7 +40,7 @@ func TestBuilderResultDistinguishesRunningStoppedAndUnknown(t *testing.T) {
 			}
 		})
 	}
-	if got := builderDiskUsage(t.Context(), root+"/absent"); !strings.HasSuffix(got, "unknown") {
+	if got := builderDiskUsage(t.Context(), root+"/absent", builderCheckTimeout); !strings.HasSuffix(got, "unknown") {
 		t.Errorf("missing builder directory result = %q", got)
 	}
 }

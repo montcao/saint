@@ -12,8 +12,14 @@ import (
 const builderCheckTimeout = 2 * time.Second
 
 func builderResult(ctx context.Context, containerPath, appRoot string) Result {
+	return builderResultWithin(ctx, containerPath, appRoot, builderCheckTimeout)
+}
+
+// builderResultWithin is builderResult with the timeout for each check given,
+// so a test can allow a stub binary longer to start on a loaded machine.
+func builderResultWithin(ctx context.Context, containerPath, appRoot string, timeout time.Duration) Result {
 	const name = "container builder"
-	check, cancel := context.WithTimeout(ctx, builderCheckTimeout)
+	check, cancel := context.WithTimeout(ctx, timeout)
 	output, err := run(check, containerPath, "builder", "status", "--quiet")
 	cancel()
 	if err != nil {
@@ -24,7 +30,7 @@ func builderResult(ctx context.Context, containerPath, appRoot string) Result {
 		return Result{Name: name, OK: true, Detail: "no running builder"}
 	case "buildkit":
 		return Result{
-			Name: name, Detail: "running; " + builderDiskUsage(ctx, appRoot),
+			Name: name, Detail: "running; " + builderDiskUsage(ctx, appRoot, timeout),
 			Fix: "container builder stop (when every build is finished)",
 		}
 	default:
@@ -32,12 +38,12 @@ func builderResult(ctx context.Context, containerPath, appRoot string) Result {
 	}
 }
 
-func builderDiskUsage(ctx context.Context, appRoot string) string {
+func builderDiskUsage(ctx context.Context, appRoot string, timeout time.Duration) string {
 	const unknown = "builder container disk usage unknown"
 	if !filepath.IsAbs(appRoot) {
 		return unknown
 	}
-	check, cancel := context.WithTimeout(ctx, builderCheckTimeout)
+	check, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	output, err := run(check, "/usr/bin/du", "-sk", filepath.Join(appRoot, "containers", "buildkit"))
 	if err != nil {
