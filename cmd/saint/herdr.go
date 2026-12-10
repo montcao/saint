@@ -308,6 +308,9 @@ func startAndAttach(ctx context.Context, deps sessionDeps, in *prompter, out io.
 		return err
 	}
 
+	if created.AgentVersion != "" {
+		fmt.Fprintf(out, "saint: session Claude %s (Linux/%s); retained for this session\n", created.AgentVersion, created.GuestArchitecture)
+	}
 	printCustody(out, created)
 	return attachDirect(ctx, deps, created, in, out)
 }

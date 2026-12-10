@@ -59,11 +59,18 @@ type Info struct {
 }
 
 type CreateOptions struct {
-	Resume   bool
-	Prompt   string
-	CPUs     int
-	MemoryGB int
-	Name     string
+	// PreserveLegacyImage is used only when renewing a session created before image identities existed.
+	PreserveLegacyImage bool
+	ImageDigest         string
+	AgentVersion        string
+	Image               string
+	ImageRecipe         string
+	GuestArchitecture   string
+	Resume              bool
+	Prompt              string
+	CPUs                int
+	MemoryGB            int
+	Name                string
 
 	// Direct creates a stopped container whose init runs the agent during an
 	// attached start. Legacy containers use the tmux bootstrap instead.
