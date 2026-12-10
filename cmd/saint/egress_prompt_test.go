@@ -29,7 +29,62 @@ type fakeHerdr struct {
 	// terminalID is what herdr reports the pane holds; empty means the
 	// pane the test sessions recorded.
 	terminalID string
+
+	// The goroutines a test starts through the fake (prompt servers, prompt
+	// clients, syncs) are tracked so the test's cleanup can end them and wait.
+	// One left running would call the prompter's logf, which is t.Logf, after
+	// the test returned: a data race with the testing package (#57).
+	wg      sync.WaitGroup
+	stopped bool
+	pipes   []net.Conn
 }
+
+// spawn runs fn on a tracked goroutine, or not at all once the test has
+// started cleaning up. Checking stopped under the lock that guards Add keeps
+// every Add ahead of the Wait in stop.
+func (f *fakeHerdr) spawn(fn func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.stopped {
+		return
+	}
+	f.wg.Add(1)
+	go func() {
+		defer f.wg.Done()
+		fn()
+	}()
+}
+
+// stop ends the tracked goroutines and waits for them. Those already on their
+// way out (a prompt reading its final "done", a sync releasing the pane) get a
+// grace period to finish on their own; prompts still blocked after it, such as
+// one a test left unanswered, have their pipes closed so they return.
+func (f *fakeHerdr) stop() {
+	f.mu.Lock()
+	f.stopped = true
+	f.mu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		f.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return
+	case <-time.After(stopGrace):
+	}
+	f.mu.Lock()
+	pipes := slices.Clone(f.pipes)
+	f.mu.Unlock()
+	for _, c := range pipes {
+		_ = c.Close()
+	}
+	<-done
+}
+
+// stopGrace is how long a test's cleanup lets its prompt goroutines finish
+// before closing their pipes.
+const stopGrace = 2 * time.Second
 
 func (f *fakeHerdr) terminal(_ context.Context, pane store.HerdrPane) (string, error) {
 	f.mu.Lock()
@@ -50,12 +105,15 @@ func (f *fakeHerdr) run(_ context.Context, pane store.HerdrPane, args ...string)
 	}
 	if len(args) > 2 && args[0] == "plugin" && f.prompt != nil {
 		server, client := net.Pipe()
+		f.mu.Lock()
+		f.pipes = append(f.pipes, server, client)
+		f.mu.Unlock()
 		sessionID := strings.TrimPrefix(args[slices.Index(args, "--env")+1], envEgressSession+"=")
-		go f.prompts.servePrompt(sessionID, newControlConn(server))
-		go func() {
+		f.spawn(func() { f.prompts.servePrompt(sessionID, newControlConn(server)) })
+		f.spawn(func() {
 			defer client.Close()
 			f.prompt(newControlConn(client))
-		}()
+		})
 	}
 	return nil
 }
@@ -103,8 +161,9 @@ func testPrompter(t *testing.T, sessions map[string]store.Session) (*egressPromp
 		now:      time.Now,
 		state:    map[string]*promptState{},
 	}
-	p.broker = egress.New(func(id string) { go p.sync(id) })
+	p.broker = egress.New(func(id string) { fake.spawn(func() { p.sync(id) }) })
 	fake.prompts = p
+	t.Cleanup(fake.stop)
 	return p, fake, saved
 }
 
