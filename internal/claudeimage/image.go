@@ -74,6 +74,9 @@ type Manager struct {
 	Progress     io.Writer
 	Run          Runner
 	LookPath     func(string) (string, error)
+	// Integrity returns the hex sha512 the build must find for the native
+	// package of a version and architecture. Nil asks the npm registry.
+	Integrity func(ctx context.Context, version, arch string) (string, error)
 }
 
 func (m Manager) runner() Runner {
@@ -155,12 +158,24 @@ func (m Manager) Prepare(ctx context.Context) (Selection, error) {
 			return Selection{}, err
 		}
 		defer os.RemoveAll(dir)
+		integrity := m.Integrity
+		if integrity == nil {
+			integrity = RegistryIntegrity
+		}
+		sum, err := integrity(ctx, selected.Version, selected.Architecture)
+		if err != nil {
+			return Selection{}, fmt.Errorf("cannot pin Claude %s for Linux/%s: %w; no image built", selected.Version, selected.Architecture, err)
+		}
+		if !validSHA512(sum) {
+			return Selection{}, errors.New("registry checksum is not a sha512; no image built")
+		}
+		fmt.Fprintf(out, "saint: the build must match the npm registry's sha512 for this version (%s...)\n", sum[:16])
 		// Only the recipe enters the context: no repository, host binary, npmrc,
 		// credentials, SSH agent or private Claude configuration.
 		if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), recipe, 0600); err != nil {
 			return Selection{}, err
 		}
-		args := []string{"build", "--platform", "linux/" + selected.Architecture, "--progress", "plain", "--build-arg", "CLAUDE_VERSION=" + selected.Version, "-t", selected.Image, dir}
+		args := []string{"build", "--platform", "linux/" + selected.Architecture, "--progress", "plain", "--build-arg", "CLAUDE_VERSION=" + selected.Version, "--build-arg", "CLAUDE_SHA512=" + sum, "-t", selected.Image, dir}
 		if _, err := run(ctx, m.Container, args, out); err != nil {
 			return Selection{}, fmt.Errorf("exact Claude %s image build failed: the version may be unavailable or incompatible with Linux/%s; check the build output and installed host version; no fallback was used: %w", selected.Version, selected.Architecture, err)
 		}

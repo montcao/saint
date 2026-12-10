@@ -49,7 +49,7 @@ func TestCacheIdentity(t *testing.T) {
 	}
 }
 func TestPrepareExactVersionAndCache(t *testing.T) {
-	for _, scenario := range []string{"build", "cached", "unavailable", "mismatch", "unsupported"} {
+	for _, scenario := range []string{"build", "cached", "unavailable", "mismatch", "unsupported", "unpinned"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			bin := filepath.Join(dir, "claude")
@@ -59,6 +59,15 @@ func TestPrepareExactVersionAndCache(t *testing.T) {
 			var progress bytes.Buffer
 			built, verified := 0, 0
 			m := Manager{Container: "container", LockDir: filepath.Join(dir, "locks"), Architecture: "arm64", Progress: &progress, LookPath: func(string) (string, error) { return bin, nil }}
+			m.Integrity = func(_ context.Context, version, arch string) (string, error) {
+				if scenario == "unpinned" {
+					return "", errors.New("registry unreachable")
+				}
+				if version != "2.1.3" || arch != "arm64" {
+					t.Fatal("integrity asked for", version, arch)
+				}
+				return strings.Repeat("c", 128), nil
+			}
 			m.Run = func(_ context.Context, b string, args []string, out io.Writer) (string, error) {
 				if len(args) == 1 && args[0] == "--version" {
 					return "2.1.3 (Claude Code)", nil
@@ -76,7 +85,7 @@ func TestPrepareExactVersionAndCache(t *testing.T) {
 				case "build":
 					built++
 					joined := strings.Join(args, " ")
-					if !strings.Contains(joined, "CLAUDE_VERSION=2.1.3") || strings.Contains(joined, "latest") {
+					if !strings.Contains(joined, "CLAUDE_VERSION=2.1.3") || !strings.Contains(joined, "CLAUDE_SHA512="+strings.Repeat("c", 128)) || strings.Contains(joined, "latest") {
 						t.Fatal(joined)
 					}
 					entries, e := os.ReadDir(args[len(args)-1])
@@ -107,7 +116,10 @@ func TestPrepareExactVersionAndCache(t *testing.T) {
 				return "", nil
 			}
 			result, err := m.Prepare(t.Context())
-			fail := scenario == "unavailable" || scenario == "mismatch" || scenario == "unsupported"
+			fail := scenario == "unavailable" || scenario == "mismatch" || scenario == "unsupported" || scenario == "unpinned"
+			if scenario == "unpinned" && built != 0 {
+				t.Fatal("built without a registry checksum")
+			}
 			if (err != nil) != fail {
 				t.Fatalf("error=%v", err)
 			}
