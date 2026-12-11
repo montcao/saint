@@ -25,3 +25,4 @@ nothing about whether the document is still true.
 | [`docs/plans/tech-debt.md`](plans/tech-debt.md) | plan | known gaps, what would close each, and which need a decision | Reviewed: 2026-11-27 edited |
 | [`docs/agents/reviewer.md`](agents/reviewer.md) | agent prompt | how an agent reviews a branch against these rules | Reviewed: 2026-11-06 edited |
 | [`docs/agents/doc-gardener.md`](agents/doc-gardener.md) | agent prompt | how an agent checks documents against the code | Reviewed: 2026-11-06 edited |
+| [`docs/design/core-protocol.md`](design/core-protocol.md) | design | versioned headless Rust protocol and lifecycle-first migration gates | Reviewed: 2026-12-11 edited |

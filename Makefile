@@ -99,3 +99,9 @@ clean:
 .PHONY: parity
 parity:
 	go run ./scripts/parity $(PARITY_ARGS)
+
+.PHONY: core-check
+core-check:
+	cd rust/saint-core && cargo fmt --check
+	cd rust/saint-core && cargo clippy --locked --all-targets -- -D warnings
+	cd rust/saint-core && cargo test --locked
