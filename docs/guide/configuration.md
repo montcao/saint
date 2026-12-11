@@ -11,6 +11,21 @@ the other's sessions or proxy. Set it in the environment herdr is started
 from, so the panes and the proxy they start all see it. Paths below that say
 `~/.saint` mean the state directory.
 
+## Which runtime these settings configure
+
+These settings configure the current Go CLI/proxy and full guest-agent path
+on Apple `container`, used by herdr and `saint new`. Plain-terminal use is
+available, but it is not the planned versioned headless controller protocol.
+GhostCTO integration, Rust-owned sessions and host-controller/offline-tool
+execution are not enabled by these settings. See the
+[runtime definition](../design/runtime.md) before choosing an integration.
+
+Credential mode is currently a preference: `subscription` may fall back to
+API-key mode. Configuration sharing and egress approvals are installation-wide
+choices. Do not use them as a substitute for the pending per-session strict
+constraints in [#61](https://github.com/montcao/saint/issues/61) or policy in
+[#59](https://github.com/montcao/saint/issues/59).
+
 ## Known limits
 
 - No signed releases, so a session whose proxy the macOS firewall blocks asks
@@ -68,12 +83,15 @@ real key.
 | `key` | always the API key |
 | `subscription` | prefer the subscription; fall back to `key` with a warning |
 
-The resolved mode is shown by `saint auth` and `saint doctor`. saint is never silent about which account is paying. Codex
-sessions are always `key`.
+The mode preference is shown by `saint auth` and `saint doctor`; the pane
+reports the resolved credential custody before launch. Under `auto`, an
+unavailable subscription can fall back without a warning. Codex sessions are
+always `key`.
 
 ### Setting up
 
-Authentication is once per install, not per session. Sessions never prompt.
+Credential setup is per install. Keychain access and agent consent can still
+require prompts; Saint does not ask users to paste credentials for every session.
 
 ```bash
 saint auth              # what is set, and which account new sessions bill
@@ -91,21 +109,26 @@ For subscription billing a session picks one of two credentials:
 | `live login` | hours | none; saint reads your existing Claude Code login |
 | `stored token` | one year | `claude setup-token`, then `saint auth claude` |
 
-saint never copies your live login: it reads it only when a session is created,
-and macOS prompts once for keychain access. **Both credentials are shared by
-every session.** The short-lived one shrinks the blast radius in time, hours of
-exposure rather than a year, not in scope. Only saint's per-session proxy token
+saint reads the live login at creation or explicit credential renewal and
+copies its token into the subscription guest; macOS may prompt for keychain
+access. Sessions using the same subscription source inherit its upstream authority;
+API-key and Codex sessions do not receive that subscription token. The
+short-lived token shrinks the blast radius in time, hours of exposure rather
+than a year, not in scope. Only saint's per-session proxy token
 is unique, and deleting a session revokes it.
 
 A session gets **whatever life is left** on the live login at creation. Under
-fifteen minutes saint refuses it rather than start a session that would be
-stranded mid-run.
+fifteen minutes saint refuses that subscription credential, tries another
+eligible source when configured to do so, then falls back to key mode if none
+is usable during creation. Renewal of an existing subscription session refuses
+the operation instead of changing its billing mode.
 
 **A session's credential is a copy.** It is written into the container's
 environment at creation and never sees a refresh, which is why the plan login
-can have hours left while a session's credential has expired. Start a new
-session to get a fresh one; repositories are host mounts, so work on disk
-carries over.
+can have hours left while a session's credential has expired. Create a new
+session or explicitly renew the credential. Renewal replaces the container:
+repositories are host mounts and survive, but guest-only files and in-memory
+state do not.
 
 The token reaches the container through `container run --env-file`, never argv,
 from a 0600 file removed as soon as the run returns and never written into the

@@ -13,9 +13,9 @@ nothing about whether the document is still true.
 |---|---|---|---|
 | [`AGENTS.md`](../AGENTS.md) | entry point | the map: commands, one-line rules, where everything lives | Reviewed: 2026-11-09 edited |
 | [`CLAUDE.md`](../CLAUDE.md) | entry point | nothing; points Claude Code at `AGENTS.md` | Reviewed: 2026-11-06 edited |
-| [`ARCHITECTURE.md`](../ARCHITECTURE.md) | architecture | which package owns which answer, and the boundaries between them | Reviewed: 2026-11-09 edited |
-| [`README.md`](../README.md) | user guide | what saint is and how to start using it with herdr | Reviewed: 2026-11-27 edited |
-| [`docs/guide/configuration.md`](guide/configuration.md) | user guide | billing modes, secret stores, mount limits, what of the user's Claude Code setup a guest gets, the request journal, known limits | Reviewed: 2026-11-24 edited |
+| [`ARCHITECTURE.md`](../ARCHITECTURE.md) | architecture | which package owns which answer, and the boundaries between them | Reviewed: 2026-12-11 edited |
+| [`README.md`](../README.md) | user guide | what saint is and how to start using it with herdr | Reviewed: 2026-12-11 edited |
+| [`docs/guide/configuration.md`](guide/configuration.md) | user guide | billing modes, secret stores, mount limits, what of the user's Claude Code setup a guest gets, the request journal, known limits | Reviewed: 2026-12-11 edited |
 | [`SECURITY.md`](../SECURITY.md) | security | how to report a vulnerability; which boundaries saint claims | Reviewed: 2026-12-11 edited |
 | [`docs/design/principles.md`](design/principles.md) | design | what saint is for and the rules that follow from it | Reviewed: 2026-11-09 edited |
 | [`docs/operations/workflow.md`](operations/workflow.md) | operations | commits, branches, pull requests, merging, reporting | Reviewed: 2026-11-09 edited |
@@ -26,3 +26,4 @@ nothing about whether the document is still true.
 | [`docs/agents/reviewer.md`](agents/reviewer.md) | agent prompt | how an agent reviews a branch against these rules | Reviewed: 2026-11-06 edited |
 | [`docs/agents/doc-gardener.md`](agents/doc-gardener.md) | agent prompt | how an agent checks documents against the code | Reviewed: 2026-11-06 edited |
 | [`docs/design/core-protocol.md`](design/core-protocol.md) | design | versioned headless Rust protocol and lifecycle-first migration gates | Reviewed: 2026-12-11 edited |
+| [`docs/design/runtime.md`](design/runtime.md) | design | runtime scope, credential custody, staged ownership and evidence gates | Reviewed: 2026-12-11 edited |

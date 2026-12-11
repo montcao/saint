@@ -1,16 +1,25 @@
 # saint
 
-**Sandboxed coding agents for [herdr](https://herdr.dev).** Press a key and get
-a new pane running Claude Code or Codex inside its own Apple `container`
-microVM, with your project mounted in and your API key kept out of reach.
+**Saint, by Montcao Labs, is a controlled execution runtime for agent-powered
+products.** Its current integration opens Claude Code or Codex in a
+[herdr](https://herdr.dev) pane backed by an Apple `container` microVM.
+GhostCTO integration and the shared Rust lifecycle core are planned; they are
+not supported execution paths yet.
 
-- **Isolated:** each session is its own microVM. The agent can touch the
-  project you opened it on, not the rest of your machine.
-- **Keys stay on the host:** a local proxy holds your API key and gives each
-  session a throwaway token instead.
-- **Metered:** every request is counted per session, without the agent's help.
-- **No prompts:** the microVM is the boundary, so agents run without asking
-  before every edit.
+- **Bounded access:** the guest gets selected project mounts, session state
+  and explicitly enabled configuration. Writable project files can be changed
+  or deleted by the agent.
+- **Explicit credential custody:** in API-key mode the upstream key stays in
+  the host proxy. In Claude subscription mode the guest holds a real token.
+- **Observed usage:** the proxy records provider-reported token counts when
+  available; these are not a complete record of the agent's activity.
+- **Direct panes:** agents run inside the microVM with agent permission prompts
+  skipped by default. Initial agent consent and network approval may still
+  require action.
+
+See the [runtime definition and evidence matrix](docs/design/runtime.md) for
+current support, planned integrations and qualification gaps. The existing
+herdr installation steps follow.
 
 ## Get started
 
