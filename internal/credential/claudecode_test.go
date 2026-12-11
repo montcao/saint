@@ -178,3 +178,21 @@ func TestStatusWithoutExpiry(t *testing.T) {
 		t.Errorf("Remaining() = %v, want zero when the expiry is unknown", got)
 	}
 }
+
+func TestSnapshotKeepsTokenAndExpiryFromOneRead(t *testing.T) {
+	now := time.Now()
+	first := now.Add(time.Hour)
+	second := now.Add(2 * time.Hour)
+	calls := 0
+	source := &claudeCodeSource{now: fixedClock(now), read: func(context.Context) ([]byte, error) {
+		calls++
+		if calls == 1 {
+			return []byte(credentialJSON("first", first, "private-plan")), nil
+		}
+		return []byte(credentialJSON("second", second, "private-plan")), nil
+	}}
+	token, expiry, err := source.Snapshot(context.Background())
+	if err != nil || token != "first" || expiry.UnixMilli() != first.UnixMilli() || calls != 1 {
+		t.Fatal("mixed credential generations")
+	}
+}

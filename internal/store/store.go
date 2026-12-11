@@ -26,6 +26,7 @@ func ValidSessionID(id string) bool {
 }
 
 type Session struct {
+	Policy *SessionPolicy `json:"policy,omitempty"`
 	// Immutable creation-time identity; empty for sessions predating version matching.
 	ImageDigest          string          `json:"image_digest,omitempty"`
 	AgentVersion         string          `json:"agent_version,omitempty"`

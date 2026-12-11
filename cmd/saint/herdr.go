@@ -225,6 +225,9 @@ func reattach(ctx context.Context, deps sessionDeps, ref string, out io.Writer) 
 	if err != nil {
 		return err
 	}
+	if err := deps.svc.ValidateLaunch(ctx, found.ID); err != nil {
+		return err
+	}
 	printCustody(out, found)
 	if found.Direct {
 		printDirectLifetime(out)
@@ -290,15 +293,38 @@ func currentHerdrPane() *store.HerdrPane {
 
 // startAndAttach creates a session behind the proxy and attaches to it.
 func startAndAttach(ctx context.Context, deps sessionDeps, in *prompter, out io.Writer, req session.CreateRequest) error {
+	if req.Constrained() {
+		if _, err := deps.svc.Preflight(ctx, req); err != nil {
+			return err
+		}
+		if deps.svc.CheckProxyPolicy == nil {
+			return errors.New("strict session requires a compatible proxy")
+		}
+		if err := deps.svc.CheckProxyPolicy(ctx); err != nil {
+			return err
+		}
+	}
+
 	if _, err := ensureService(ctx, deps, in, out); err != nil {
 		return err
 	}
 
 	rt := req.Runtime
 	if rt == "" {
-		rt = sandbox.RuntimeClaude
+		cfg, err := deps.svc.Store.EnsureConfig()
+		if err != nil {
+			return err
+		}
+		rt = cfg.DefaultRuntime
+		if rt == "" {
+			rt = sandbox.RuntimeClaude
+		}
 	}
-	if err := deps.firstRun.prepare(ctx, rt, in, out); err != nil {
+	if req.Constrained() {
+		if _, err := deps.firstRun.ensureImage(ctx, rt, in, out); err != nil {
+			return err
+		}
+	} else if err := deps.firstRun.prepare(ctx, rt, in, out); err != nil {
 		return err
 	}
 	printDirectLifetime(out)

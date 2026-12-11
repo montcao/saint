@@ -1,13 +1,9 @@
 package session
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"github.com/montcao/saint/internal/sandbox"
@@ -18,6 +14,13 @@ import (
 // It is the skills-side counterpart to normalizeRepos: a refusal here means
 // the session does not start, the same as an unmountable repo.
 func (s *Service) resolveSkills(cfg store.Config, names []string) ([]sandbox.SkillMount, error) {
+	return s.resolveSelectedSkills(cfg, names, false)
+}
+
+func (s *Service) resolveSelectedSkills(cfg store.Config, names []string, strict bool) ([]sandbox.SkillMount, error) {
+	if len(names) > 128 {
+		return nil, fmt.Errorf("too many selected skills")
+	}
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -26,6 +29,7 @@ func (s *Service) resolveSkills(cfg store.Config, names []string) ([]sandbox.Ski
 
 	mounts := make([]sandbox.SkillMount, 0, len(names))
 	seen := make(map[string]struct{}, len(names))
+	budget := &treeBudget{bytes: guestConfigMaxTotal, strict: strict}
 	for _, name := range names {
 		name = strings.TrimSpace(name)
 		if _, ok := seen[name]; ok {
@@ -52,7 +56,7 @@ func (s *Service) resolveSkills(cfg store.Config, names []string) ([]sandbox.Ski
 				name, resolved, root)
 		}
 
-		hash, err := hashSkillTree(resolved)
+		hash, err := boundedTreeBudget(resolved, "", budget)
 		if err != nil {
 			return nil, fmt.Errorf("skill %q: %w", name, err)
 		}
@@ -89,46 +93,7 @@ func normalizeSkillPath(raw string) (string, error) {
 // content, independent of file order or OS-reported timestamps - only path
 // and byte content affect the result, so the same skill hashes the same on
 // every machine that has it.
-func hashSkillTree(dir string) (string, error) {
-	var entries []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		// A symlink inside a skill directory can point anywhere on the host,
-		// including outside SkillsRoot - hashing its target would hash
-		// content nobody validated as a skill at all. Reject rather than
-		// follow, the same posture blockedSystemRoots takes toward paths
-		// that reach outside their own boundary.
-		if d.Type()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("skill contains a symlink at %q, which is not allowed", path)
-		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256(content)
-		entries = append(entries, rel+" "+hex.EncodeToString(sum[:]))
-		return nil
-	})
-	if err != nil {
-		return "", err
-	}
-	sort.Strings(entries)
-	h := sha256.New()
-	for _, e := range entries {
-		h.Write([]byte(e))
-		h.Write([]byte{'\n'})
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
+func hashSkillTree(dir string) (string, error) { return boundedTree(dir, "") }
 
 // SkillDrift reports, for a running session, which of its mounted skills no
 // longer match what was hashed at Create time. It never re-mounts anything -
@@ -143,6 +108,9 @@ func (s *Service) SkillDrift(session store.Session) (map[string]bool, error) {
 	drift := make(map[string]bool, len(session.SkillHashes))
 	for name, was := range session.SkillHashes {
 		path := cfg.SkillPath(name)
+		if session.Policy != nil {
+			path = s.skillSnapshot(session.ID, name)
+		}
 		if path == "" {
 			drift[name] = true
 			continue
@@ -152,7 +120,12 @@ func (s *Service) SkillDrift(session store.Session) (map[string]bool, error) {
 			drift[name] = true
 			continue
 		}
-		now, err := hashSkillTree(resolved)
+		var now string
+		if session.Policy != nil {
+			now, err = strictTree(resolved, &treeBudget{bytes: guestConfigMaxTotal})
+		} else {
+			now, err = hashSkillTree(resolved)
+		}
 		if err != nil {
 			drift[name] = true
 			continue
