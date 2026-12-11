@@ -93,6 +93,20 @@ rather than a vulnerability:
 - The test suite runs under the race detector, with a stress test that drives
   many tunnels at once while the saved policy changes.
 
+## Experimental Rust checks
+
+The Security workflow audits `rust/saint-core/Cargo.lock` on pull requests,
+main pushes, weekly runs and manual dispatch. It installs cargo-audit 0.23.0
+with its locked dependencies and requires a fresh RustSec database fetch.
+Advisories, informational warnings and fetch failures fail the job; none are
+ignored. Locally, install that pinned scanner and run `make core-audit`.
+The workflow has read-only repository access and does not publish artifacts.
+
+This checks known dependency advisories, not correctness of lifecycle recovery,
+absence of memory leaks or races, native isolation, or the Rust compiler itself.
+`make core-check` separately runs format, clippy and tests. The experimental
+executable remains not ready until its runtime and recovery gates are met.
+
 ## Handling of secrets in this repository
 
 Every credential-shaped string in the tests is a fixture. If you believe you

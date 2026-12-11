@@ -71,3 +71,28 @@ fn each_process_consumes_only_one_request() {
     serve(Cursor::new(format!("{frame}\n{frame}\n")), &mut output).unwrap();
     assert_eq!(output.iter().filter(|&&b| b == b'\n').count(), 1);
 }
+
+#[test]
+fn schema_boundaries_require_objects_and_keep_duplicate_rejection() {
+    let frames = [
+        r#"[1,"a","herdr",{"method":"capabilities"}]"#,
+        r#"{"version":1,"request_id":"a","consumer":"herdr","command":["status",{"session_id":"run"}]}"#,
+        r#"{"version":1,"request_id":"a","consumer":"herdr","command":{"method":"status","params":["run"]}}"#,
+        r#"{"version":1,"request_id":"a","consumer":"herdr","command":{"method":"create","params":{"session_id":"run","operation_id":"op","spec":["checkout","sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","offline",2,2048,1024,"guest_agent"]}}}"#,
+        r#"{"version":1,"request_id":"a","consumer":"herdr","command":{"method":"status","params":{"session_id":"run","session_id":"run"}}}"#,
+        r#"{"version":1,"request_id":"a","consumer":"herdr","command":{"method":"capabilities","method":"capabilities"}}"#,
+    ];
+    for frame in frames {
+        let result = serde_json::to_value(handle(frame.as_bytes())).unwrap();
+        assert_eq!(result["code"], "invalid_request");
+    }
+}
+
+#[test]
+fn exec_argument_arrays_remain_valid_but_not_ready() {
+    let r = response(request(
+        "herdr",
+        json!({"method":"exec","params":{"session_id":"run","operation_id":"op","argv":["git","status"],"stdin":"","timeout_ms":1000,"output_limit_bytes":1024}}),
+    ));
+    assert_eq!(r["code"], "not_ready");
+}

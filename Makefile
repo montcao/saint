@@ -105,3 +105,10 @@ core-check:
 	cd rust/saint-core && cargo fmt --check
 	cd rust/saint-core && cargo clippy --locked --all-targets -- -D warnings
 	cd rust/saint-core && cargo test --locked
+
+# Fail on known advisories, including informational warnings. Fetching the
+# database is required; CI uses an explicitly fresh database before this scan.
+.PHONY: core-audit
+core-audit:
+	git ls-files --error-unmatch rust/saint-core/Cargo.lock
+	cd rust/saint-core && cargo audit --file Cargo.lock --deny warnings

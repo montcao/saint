@@ -171,6 +171,26 @@ pub fn handle(frame: &[u8]) -> Response {
     if frame.len() > MAX_FRAME_BYTES {
         return error(None, "frame_too_large", "Request exceeds the frame limit.");
     }
+    // Serde structs also accept positional sequences. The wire contract uses
+    // objects at every schema boundary, so check shapes before typed decoding.
+    // Decode the original bytes below: converting Value into Request would
+    // lose duplicate keys and weaken the existing rejection of duplicates.
+    let object_shapes = serde_json::from_slice::<Value>(frame).is_ok_and(|v| {
+        v.is_object()
+            && v.get("command").is_some_and(|command| {
+                command.is_object()
+                    && command.get("params").is_none_or(|params| {
+                        params.is_object() && params.get("spec").is_none_or(Value::is_object)
+                    })
+            })
+    });
+    if !object_shapes {
+        return error(
+            None,
+            "invalid_request",
+            "Request does not match the protocol schema.",
+        );
+    }
     let request: Request = match serde_json::from_slice(frame) {
         Ok(value) => value,
         Err(_) => {
