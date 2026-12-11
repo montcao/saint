@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // With sharing turned on (`saint claude-config on`; off by default, because
@@ -115,6 +117,10 @@ func (s *Service) existingGuestConfig(id string) string {
 // snapshot directory for the session. A missing host directory is not an
 // error: the session simply starts with no user configuration.
 func (s *Service) snapshotClaudeConfig(id string) (guestConfigSnapshot, error) {
+	return s.snapshotSelectedClaudeConfig(id, true)
+}
+
+func (s *Service) snapshotSelectedClaudeConfig(id string, inheritSkills bool) (guestConfigSnapshot, error) {
 	src := s.hostClaudeDir()
 	dst := s.guestConfigDir(id)
 	if err := os.RemoveAll(filepath.Dir(dst)); err != nil {
@@ -123,36 +129,37 @@ func (s *Service) snapshotClaudeConfig(id string) (guestConfigSnapshot, error) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return guestConfigSnapshot{}, err
 	}
-	c := &configCopier{budget: guestConfigMaxTotal}
 	snap := guestConfigSnapshot{Dir: dst}
-
-	if info, err := os.Stat(src); err != nil || !info.IsDir() {
+	root, err := os.OpenFile(src, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if errors.Is(err, fs.ErrNotExist) {
 		return snap, nil
 	}
-
-	if err := copyFilteredSettings(filepath.Join(src, "settings.json"), filepath.Join(dst, "settings.json")); err != nil {
-		c.skip("settings.json", err.Error())
+	if err != nil {
+		return guestConfigSnapshot{}, errors.New("cannot open host configuration directory")
 	}
-	c.copyFile(filepath.Join(src, "CLAUDE.md"), filepath.Join(dst, "CLAUDE.md"), "CLAUDE.md")
+	defer root.Close()
+
+	c := &configCopier{budget: guestConfigMaxTotal, dst: dst}
+	c.copyFile(root, "settings.json", "settings.json")
+	c.copyFile(root, "CLAUDE.md", "CLAUDE.md")
 	for _, name := range guestClaudeDirs {
-		c.copyTopDir(filepath.Join(src, name), filepath.Join(dst, name), name, name == "skills")
+		if name == "skills" && !inheritSkills {
+			continue
+		}
+		if err := c.copyDir(root, name, name, 1); err != nil {
+			return guestConfigSnapshot{}, err
+		}
 	}
 	snap.Skipped = c.skipped
 	return snap, nil
 }
 
-// copyFilteredSettings writes settings.json reduced to guestSettingsKeys.
-func copyFilteredSettings(src, dst string) error {
-	data, err := readBoundedRegular(src)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
+// filteredSettings retains only explicitly supported settings. Compact JSON
+// keeps deeply nested values from expanding into disproportionate indentation.
+func filteredSettings(data []byte) ([]byte, error) {
 	var all map[string]json.RawMessage
 	if err := json.Unmarshal(data, &all); err != nil {
-		return fmt.Errorf("not valid JSON: %w", err)
+		return nil, fmt.Errorf("not valid JSON: %w", err)
 	}
 	kept := make(map[string]json.RawMessage, len(all))
 	for key, value := range all {
@@ -168,11 +175,7 @@ func copyFilteredSettings(src, dst string) error {
 		}
 		kept[key] = value
 	}
-	out, err := json.MarshalIndent(kept, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(dst, append(out, '\n'), 0o600)
+	return json.Marshal(kept)
 }
 
 // denyRulesOnly keeps only permissions.deny. Deny rules only ever restrict the
@@ -194,163 +197,154 @@ func denyRulesOnly(raw json.RawMessage) (json.RawMessage, bool) {
 	return out, true
 }
 
-// readBoundedRegular reads a regular file no larger than guestConfigMaxFile,
-// without following a symlink at path.
-func readBoundedRegular(path string) ([]byte, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	if info.Size() > guestConfigMaxFile {
-		return nil, fmt.Errorf("larger than %d bytes", guestConfigMaxFile)
-	}
-	return os.ReadFile(path)
-}
+const (
+	maxSnapshotEntries = 8192
+	maxSnapshotDepth   = 64
+	maxSnapshotSkips   = 32
+)
 
 type configCopier struct {
+	dst     string
 	budget  int64
+	entries int
 	skipped []string
 }
 
 func (c *configCopier) skip(rel, reason string) {
-	c.skipped = append(c.skipped, rel+" ("+reason+")")
-}
-
-// copyTopDir copies one allowlisted directory. Nothing is followed through a
-// symlink, at any level: a linked directory or skill is skipped and reported.
-func (c *configCopier) copyTopDir(src, dst, rel string, skills bool) {
-	info, err := os.Lstat(src)
-	if err != nil {
-		return
-	}
-	if info.Mode()&fs.ModeSymlink != 0 {
-		c.skip(rel, linkedReason)
-		return
-	}
-	if !info.IsDir() {
-		return
-	}
-	if !skills {
-		c.copyTree(src, dst, rel)
-		return
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		c.skip(rel, err.Error())
-		return
-	}
-	for _, entry := range entries {
-		name := entry.Name()
-		entryRel := rel + "/" + name
-		if strings.HasPrefix(name, ".") {
-			continue
+	switch {
+	case len(c.skipped) < maxSnapshotSkips:
+		if len(rel) > 160 {
+			rel = rel[:160] + "..."
 		}
-		path := filepath.Join(src, name)
-		target, err := os.Lstat(path)
-		if err != nil {
-			continue
-		}
-		if target.Mode()&fs.ModeSymlink != 0 {
-			c.skip(entryRel, linkedReason)
-			continue
-		}
-		if !target.IsDir() {
-			continue
-		}
-		if skill, err := os.Lstat(filepath.Join(path, skillFile)); err != nil || !skill.Mode().IsRegular() {
-			c.skip(entryRel, "no "+skillFile)
-			continue
-		}
-		c.copyTree(path, filepath.Join(dst, name), entryRel)
+		c.skipped = append(c.skipped, fmt.Sprintf("%q (%s)", rel, reason))
+	case len(c.skipped) == maxSnapshotSkips:
+		c.skipped = append(c.skipped, "additional skipped entries omitted")
 	}
 }
 
-// copyTree copies regular files and directories under src. Symlinks are
-// skipped rather than followed, so a link inside a skill cannot pull in a
-// file from elsewhere on the host.
-func (c *configCopier) copyTree(src, dst, rel string) {
-	root, err := filepath.EvalSymlinks(src)
+// Names are single components from the fixed allowlist or Readdirnames.
+// Open relative to an already open directory at *every* level: an ancestor
+// replaced during the copy cannot redirect a descendant lookup.
+func openConfigChild(parent *os.File, name string, flags int) (*os.File, error) {
+	fd, err := unix.Openat(int(parent.Fd()), name, flags|unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOCTTY, 0)
 	if err != nil {
-		c.skip(rel, err.Error())
-		return
+		return nil, err
 	}
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		sub, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return relErr
-		}
-		entryRel := rel
-		if sub != "." {
-			entryRel = rel + "/" + filepath.ToSlash(sub)
-		}
-		if err != nil {
-			c.skip(entryRel, err.Error())
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		target := filepath.Join(dst, sub)
-		switch {
-		case d.IsDir():
-			if sub != "." && (d.Name() == ".git" || d.Name() == "node_modules") {
-				return fs.SkipDir
-			}
-			return os.MkdirAll(target, 0o700)
-		case d.Type()&fs.ModeSymlink != 0:
-			c.skip(entryRel, "symlink")
-			return nil
-		case !d.Type().IsRegular():
-			return nil
-		case looksLikeSecret(d.Name()):
-			c.skip(entryRel, "looks like a credential")
-			return nil
-		}
-		c.copyFile(path, target, entryRel)
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func configChildType(parent *os.File, name string) (uint32, error) {
+	var st unix.Stat_t
+	err := unix.Fstatat(int(parent.Fd()), name, &st, unix.AT_SYMLINK_NOFOLLOW)
+	return uint32(st.Mode) & unix.S_IFMT, err
+}
+
+func (c *configCopier) copyDir(parent *os.File, name, rel string, depth int) error {
+	if depth > maxSnapshotDepth {
+		c.skip(rel, "directory nesting limit")
 		return nil
-	})
+	}
+	dir, err := openConfigChild(parent, name, unix.O_DIRECTORY)
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			c.skip(rel, "not a readable non-symlink directory")
+		}
+		return nil
+	}
+	defer dir.Close()
+
+	skills := rel == "skills"
+	if !skills {
+		if filepath.Dir(rel) == "skills" {
+			kind, err := configChildType(dir, skillFile)
+			if err != nil || kind != unix.S_IFREG {
+				c.skip(rel, "no "+skillFile)
+				return nil
+			}
+		}
+		if err := os.MkdirAll(filepath.Join(c.dst, rel), 0o700); err != nil {
+			return err
+		}
+	}
+	for {
+		names, readErr := dir.Readdirnames(64)
+		for _, child := range names {
+			c.entries++
+			if c.entries > maxSnapshotEntries {
+				return errors.New("configuration exceeds entry limit")
+			}
+			if skills && strings.HasPrefix(child, ".") {
+				continue
+			}
+			path := filepath.Join(rel, child)
+			kind, err := configChildType(dir, child)
+			if err != nil {
+				c.skip(path, "cannot inspect entry")
+				continue
+			}
+			switch kind {
+			case unix.S_IFLNK:
+				c.skip(path, linkedReason)
+			case unix.S_IFDIR:
+				if child != ".git" && child != "node_modules" {
+					if err := c.copyDir(dir, child, path, depth+1); err != nil {
+						return err
+					}
+				}
+			case unix.S_IFREG:
+				if !skills {
+					if looksLikeSecret(child) {
+						c.skip(path, "looks like a credential")
+					} else {
+						c.copyFile(dir, child, path)
+					}
+				}
+			}
+		}
+		if readErr != nil {
+			if !errors.Is(readErr, io.EOF) {
+				c.skip(rel, "cannot read directory")
+			}
+			return nil
+		}
+	}
 }
 
-// copyFile copies one regular file within the size limits.
-func (c *configCopier) copyFile(src, dst, rel string) {
-	info, err := os.Lstat(src)
-	if err != nil {
+func (c *configCopier) copyFile(parent *os.File, name, rel string) {
+	kind, err := configChildType(parent, name)
+	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
-	if !info.Mode().IsRegular() {
+	if err != nil || kind != unix.S_IFREG {
 		c.skip(rel, "not a regular file")
 		return
 	}
-	if info.Size() > guestConfigMaxFile {
-		c.skip(rel, "too large")
-		return
-	}
-	if info.Size() > c.budget {
-		c.skip(rel, "over the total size limit")
-		return
-	}
-	in, err := os.Open(src)
+	f, err := openConfigChild(parent, name, 0)
 	if err != nil {
-		c.skip(rel, err.Error())
+		c.skip(rel, "cannot open regular file")
 		return
 	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	// The size and type checks apply to the same descriptor that is read;
+	// readPolicyFile closes it and caps the stream even if a file grows.
+	data, _, err := readPolicyFile(f, c.budget)
 	if err != nil {
-		c.skip(rel, err.Error())
+		c.skip(rel, "not bounded regular data")
 		return
 	}
-	n, err := io.Copy(out, io.LimitReader(in, guestConfigMaxFile+1))
-	closeErr := out.Close()
-	if err != nil || closeErr != nil || n > guestConfigMaxFile {
-		_ = os.Remove(dst)
-		c.skip(rel, "copy failed")
-		return
+	available := c.budget
+	c.budget -= int64(len(data))
+	if rel == "settings.json" {
+		filtered, err := filteredSettings(data)
+		if err != nil || len(filtered)+1 > guestConfigMaxFile || int64(len(filtered)+1) > available {
+			c.skip(rel, "invalid or oversized settings")
+			return
+		}
+		data = append(filtered, '\n')
+		c.budget = min(c.budget, available-int64(len(data)))
 	}
-	c.budget -= n
+	if err := os.WriteFile(filepath.Join(c.dst, rel), data, 0o600); err != nil {
+		c.skip(rel, "cannot write snapshot file")
+	}
 }
 
 // looksLikeSecret reports file names that commonly hold credentials. It is a

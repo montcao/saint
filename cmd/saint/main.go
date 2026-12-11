@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -115,6 +116,29 @@ func run(ctx context.Context, args []string) error {
 		HostClaudeDir: os.Getenv("CLAUDE_CONFIG_DIR"),
 		GitIdentity:   hostGitIdentity,
 	}
+	svc.ProviderCredentials = func(cfg store.Config, rt sandbox.Runtime) (credential.Source, error) {
+		switch rt {
+		case sandbox.RuntimeClaude:
+			return credentialSource(cfg, store.CredentialAnthropic, string(keychain.ProviderAnthropic), kc)
+		case sandbox.RuntimeCodex:
+			return credentialSource(cfg, store.CredentialOpenAI, string(keychain.ProviderOpenAI), kc)
+		default:
+			return nil, errors.New("unsupported provider")
+		}
+	}
+	svc.CheckProxyPolicy = func(ctx context.Context) error {
+		if err := newProxyStarter(st).ensure(ctx); err != nil {
+			return err
+		}
+		resp, err := controlCall(ctx, st.Paths().ControlSocket, controlRequest{Op: controlOpPing})
+		if err != nil {
+			return err
+		}
+		if !resp.StrictSessions {
+			return errors.New("running proxy does not support strict sessions; update and restart it after stopping its sessions")
+		}
+		return nil
+	}
 	svc.Credentials = func(spec string) (credential.Source, error) {
 		return sessionCredential(st, kc, spec)
 	}
@@ -169,6 +193,8 @@ func run(ctx context.Context, args []string) error {
 		return runKeychain(ctx, kc, args[1:])
 	case "new":
 		return runNew(ctx, deps, args[1:])
+	case "inspect":
+		return runSessionMetadata(svc, args[1:], os.Stdout)
 	case "attach":
 		return runAttach(ctx, deps, args[1:])
 	case "stop":
@@ -210,6 +236,8 @@ action; see README.md.
 
 Usage:
   saint new [-rt claude|codex] [-name N] [-ask] <repo>...   create a session and attach
+  saint new -require-auth key|subscription [-clean] [-skills names] [-preflight] <repo>...
+  saint inspect <session>    print sanitized credential/session policy JSON
   saint attach <session>     attach to a session
   saint ls                   list sessions and files to review
   saint stop <session>       stop a session's microVM
@@ -321,10 +349,7 @@ func sessionCredential(st *store.Store, kc *keychain.Keychain, spec string) (cre
 // is a compile error rather than a silent change to which account pays.
 func proxyAuthMode(tokens *tokenRegistry) proxy.SessionAuth {
 	return func(sessionID string) string {
-		if tokens.Auth(sessionID) == store.ProxyAuthSubscription {
-			return proxy.AuthSubscription
-		}
-		return proxy.AuthKey
+		return tokens.Auth(sessionID)
 	}
 }
 
@@ -400,7 +425,11 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 	// agent that stops to ask before every edit inside its own sandbox is
 	// mostly friction. -ask puts you back in the loop.
 	askFlag := fs.Bool("ask", false, "make the agent ask before each action")
-	credentialFlag := fs.String("credential", "", "credential: claude-code, claude_subscription or api-key")
+	requiredFlag := fs.String("require-auth", "", "required mode: key or subscription; never fall back")
+	cleanFlag := fs.Bool("clean", false, "exclude inherited host configuration, git identity and skills")
+	skillsFlag := fs.String("skills", "", "comma-separated reviewed skill names; explicit empty selects none")
+	preflightFlag := fs.Bool("preflight", false, "print sanitized credential preflight JSON without creating a VM")
+	credentialFlag := fs.String("credential", "", "credential: claude-code, subscription or api-key")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -420,7 +449,17 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 		repos = append(repos, sandbox.Repo{Path: path})
 	}
 
-	return startAndAttach(ctx, deps, newPrompter(os.Stdin), os.Stdout, session.CreateRequest{
+	var skills []string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "skills" {
+			skills = []string{}
+			if *skillsFlag != "" {
+				skills = strings.Split(*skillsFlag, ",")
+			}
+		}
+	})
+	req := session.CreateRequest{
+		RequiredAuth: *requiredFlag, Clean: *cleanFlag, Skills: skills,
 		Name:            *nameFlag,
 		Repos:           repos,
 		Runtime:         runtime,
@@ -429,7 +468,15 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 		MemoryGB:        *memoryFlag,
 		SkipPermissions: !*askFlag,
 		Credential:      *credentialFlag,
-	})
+	}
+	if *preflightFlag {
+		result, err := deps.svc.Preflight(ctx, req)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(result)
+	}
+	return startAndAttach(ctx, deps, newPrompter(os.Stdin), os.Stdout, req)
 }
 
 func execAttach(cmd *exec.Cmd, err error) error {

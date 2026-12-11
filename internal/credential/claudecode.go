@@ -128,6 +128,20 @@ func (s *claudeCodeSource) Get(ctx context.Context) (string, error) {
 	return token, nil
 }
 
+// Snapshot returns the token and its expiry from one keychain read. Consumers
+// must not combine metadata from one refresh with a token from another.
+func (s *claudeCodeSource) Snapshot(ctx context.Context) (string, time.Time, error) {
+	creds, err := s.parse(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	status := statusFrom(creds)
+	if !status.Present || status.Expired(s.now()) {
+		return "", time.Time{}, errors.New("subscription credential unavailable")
+	}
+	return strings.TrimSpace(creds.OAuth.AccessToken), status.ExpiresAt, nil
+}
+
 func (s *claudeCodeSource) Status(ctx context.Context) (Status, error) {
 	creds, err := s.parse(ctx)
 	if err != nil {

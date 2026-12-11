@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 
 	"github.com/montcao/saint/internal/session"
 )
@@ -41,4 +43,16 @@ func runRemove(ctx context.Context, svc *session.Service, args []string) error {
 	}
 	fmt.Printf("removed %s\n", found.Name)
 	return nil
+}
+
+// runSessionMetadata emits only the allowlisted controller view.
+func runSessionMetadata(svc *session.Service, args []string, out io.Writer) error {
+	if len(args) != 1 {
+		return errors.New("usage: saint inspect <name|id>")
+	}
+	result, err := svc.SessionMetadata(args[0])
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(result)
 }

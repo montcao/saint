@@ -156,8 +156,9 @@ func (s *Service) normalizeRepoPath(raw string) (string, error) {
 	if samePath(resolved, home) {
 		return "", errors.New("repo path cannot be your home directory")
 	}
-	if underPath(resolved, s.Store.Paths().Root) {
-		return "", errors.New("repo path cannot be inside ~/.saint")
+	stateRoot := resolveOrSelf(s.Store.Paths().Root)
+	if underPath(resolved, stateRoot) || underPath(stateRoot, resolved) {
+		return "", errors.New("repo path cannot overlap Saint state")
 	}
 
 	// Credential and tool-state directories are never work, and a guest that can
