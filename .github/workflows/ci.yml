@@ -37,3 +37,9 @@ jobs:
       - run: make check
 
       - run: make build
+
+      - name: Check experimental Rust core
+        working-directory: rust/saint-core
+        run: |
+          rustup show active-toolchain
+          make -C ../.. core-check

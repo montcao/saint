@@ -33,6 +33,26 @@ jobs:
           cache: true
       - run: make vulncheck
 
+  rust-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Install pinned advisory scanner
+        working-directory: rust/saint-core
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      # An explicit fresh fetch must succeed. Do not silently use a stale
+      # cached database when the advisory service cannot be reached.
+      - name: Fetch current RustSec advisories
+        run: git clone --depth 1 https://github.com/RustSec/advisory-db.git "$RUNNER_TEMP/rustsec-db"
+      - name: Audit locked Rust dependencies
+        working-directory: rust/saint-core
+        run: |
+          git ls-files --error-unmatch Cargo.lock
+          cargo audit --file Cargo.lock --db "$RUNNER_TEMP/rustsec-db" --no-fetch --deny warnings
+
   fuzz:
     # Only on the schedule or by hand: minutes of fuzzing per target would
     # slow every pull request, and the seed inputs already run in `make check`.
