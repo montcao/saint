@@ -19,7 +19,11 @@ acknowledgement rather than an SLA.
 
 ## Supported versions
 
-There are no released versions yet. Only the current `main` is supported.
+There are no released versions yet. Only the current `main` is supported,
+for the documented Apple-silicon macOS / Apple `container` integration.
+Source tests on another operating system do not qualify that runtime there.
+The [evidence matrix](docs/design/runtime.md#evidence-and-release-gates)
+separates implemented behavior from experimental and unverified work.
 
 ## What saint claims, and what it does not
 
@@ -80,6 +84,42 @@ rather than a vulnerability:
   prompts.** Sessions created with permissions skipped are behaving as
   documented.
 
+## Execution modes and trusted components
+
+The supported execution path runs the full agent in a guest. In key mode the
+host proxy obtains and injects the upstream API key; the guest receives a
+session token. In subscription mode the guest receives a real Claude token
+and the proxy forwards it. A compromised guest may use or disclose that token
+through allowed destinations. Deleting a session revokes its proxy identity;
+it does not revoke the upstream subscription credential.
+
+A host-controller/offline-tool mode is planned, not implemented: the controller
+would hold provider credentials on the host and submit bounded tool operations
+to the guest. Its security assessment must cover tool inputs, outputs, mounts,
+network access and controller behavior. Full guest-agent tests cannot establish
+that mode's credential custody or isolation, and isolation of a tool cannot
+protect host-side controller actions.
+
+The host OS, virtualization runtime, guest kernel, images and host credential
+sources are trusted dependencies. A VM still needs patched kernels and images;
+Rust does not remove those obligations or prove absence of leaks, races or
+logic errors. Rust lifecycle adoption requires crash/recovery and concurrent
+controller evidence, artifact integrity and compatible upgrades, and native
+qualification before any support claim. See
+[#67](https://github.com/montcao/saint/issues/67),
+[#69](https://github.com/montcao/saint/issues/69) and
+[#66](https://github.com/montcao/saint/issues/66).
+
+Selected writable mounts remain exposed to the guest. Host processes that
+later execute guest-modified files are outside the VM boundary. Config sharing
+is an explicit opt-in with an allowlisted snapshot; it is not permission to
+forward MCP credentials, SSH-agent authority or arbitrary host secrets.
+Per-session strict configuration and immutable egress policy remain planned
+in [#61](https://github.com/montcao/saint/issues/61) and
+[#59](https://github.com/montcao/saint/issues/59); current saved host approvals
+apply globally. Least privilege is a design requirement, not a claim that
+these pending controls already exist.
+
 ## How the code is checked
 
 - `govulncheck` runs on every pull request and weekly (`make vulncheck`). It
@@ -100,7 +140,7 @@ main pushes, weekly runs and manual dispatch. It installs cargo-audit 0.23.0
 with its locked dependencies and requires a fresh RustSec database fetch.
 Advisories, informational warnings and fetch failures fail the job; none are
 ignored. Locally, install that pinned scanner and run `make core-audit`.
-The workflow has read-only repository access and does not publish artifacts.
+The Rust audit job has read-only repository access and does not publish artifacts.
 
 This checks known dependency advisories, not correctness of lifecycle recovery,
 absence of memory leaks or races, native isolation, or the Rust compiler itself.

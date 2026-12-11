@@ -3,6 +3,32 @@
 Which package owns which answer, and the boundaries between them. Boundaries
 marked *checked* fail `make check` when broken (`internal/archtest`).
 
+## Current and planned ownership
+
+The package table below describes the current Go implementation. The
+[runtime definition](docs/design/runtime.md) distinguishes it from the planned
+Rust extraction. Saint is the product; `saint-core` is its implementation
+boundary. Herdr is the current interactive integration and GhostCTO is a
+planned controller integration.
+
+The extraction in [#65](https://github.com/montcao/saint/issues/65) assigns
+lifecycle state, recovery, resource admission and enforcement of validated
+execution constraints to Rust. Go retains provider credentials, the proxy and
+CLI/UI adapters. Integrations own presentation and product orchestration;
+they must not write core journals or independently control a core-owned VM.
+The current Go implementation remains the owner of existing sessions until a
+qualified handoff exists.
+
+The experimental source merged in [#70](https://github.com/montcao/saint/pull/70) adds a bounded stdio
+protocol and a pure lifecycle transition planner. Its executable reports not
+ready and refuses lifecycle mutations. This is not a durable runtime: journal
+recovery, cross-process exclusion, native execution and adapter integration
+remain gates in [#67](https://github.com/montcao/saint/issues/67),
+[#68](https://github.com/montcao/saint/issues/68) and
+[#66](https://github.com/montcao/saint/issues/66). Reuse that foundation rather
+than introduce another lifecycle owner. No new daemon or permission expansion
+is implied by the extraction.
+
 ## Packages
 
 | Package | Owns |
