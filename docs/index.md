@@ -27,3 +27,4 @@ nothing about whether the document is still true.
 | [`docs/agents/doc-gardener.md`](agents/doc-gardener.md) | agent prompt | how an agent checks documents against the code | Reviewed: 2026-11-06 edited |
 | [`docs/design/core-protocol.md`](design/core-protocol.md) | design | versioned headless Rust protocol and lifecycle-first migration gates | Reviewed: 2026-12-11 edited |
 | [`docs/design/runtime.md`](design/runtime.md) | design | runtime scope, credential custody, staged ownership and evidence gates | Reviewed: 2026-12-11 edited |
+| [`docs/guide/dependencies.md`](guide/dependencies.md) | user guide | reviewed public wheel preparation, offline consumption and limits | Reviewed: 2026-12-16 edited |

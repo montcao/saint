@@ -36,6 +36,11 @@ jobs:
       # something works, so CI cannot disagree with the documentation.
       - run: make check
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: make dependencies-check
+
       - run: make build
 
       - name: Check experimental Rust core
