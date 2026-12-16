@@ -20,7 +20,10 @@ Check, citing `file:line` for every finding:
    consequence stated only in docs and not in the interface; anything that
    would make a session ask the user for a credential.
 3. **Boundaries.** Each boundary in `ARCHITECTURE.md`, including the ones
-   `internal/archtest` does not check.
+   `internal/archtest` does not check. Treat Rust as the target core and Go
+   lifecycle work as transitional. Check that policy and credential contracts
+   survive migration, no second runtime owner is introduced, and native Rust
+   readiness is not inferred from protocol or synthetic tests.
 4. **Tests.** Is there a test that fails without the change? A test that would
    pass against the old code proves nothing; say which tests lack a failing
    case.

@@ -8,6 +8,13 @@ This file is the map. Every agent follows it, whatever the model or host, and
 it overrides any harness default about attribution or commit style. Each rule
 is one line here; the linked document has the full text.
 
+## Runtime direction
+
+- **Rust is the target core.** Lifecycle state, durable recovery, resource admission and enforcement of validated execution constraints move into `saint-core`; see [`docs/design/runtime.md`](docs/design/runtime.md) and [`ARCHITECTURE.md`](ARCHITECTURE.md).
+- **Go is transitional runtime ownership plus adapters.** Maintain and qualify the supported Go path while Rust is incomplete; do not treat that work as a decision to retain a Go core. Provider credentials, proxy and CLI/UI adapters remain outside the core boundary.
+- **One owner per session.** Do not enable Rust mutations, migrate existing sessions or add a competing lifecycle owner before durable recovery, compatibility and native qualification gates pass.
+- **Carry contracts across the migration.** Scoped policy, credential constraints and approval decisions must preserve their security semantics across adapters; prioritize the sequence in [`docs/plans/roadmap.md`](docs/plans/roadmap.md).
+
 ## Commands
 
 ```bash
