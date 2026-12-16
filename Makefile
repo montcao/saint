@@ -112,3 +112,7 @@ core-check:
 core-audit:
 	git ls-files --error-unmatch rust/saint-core/Cargo.lock
 	cd rust/saint-core && cargo audit --file Cargo.lock --deny warnings
+
+.PHONY: dependencies-check
+dependencies-check:
+	PYTHONDONTWRITEBYTECODE=1 python3 scripts/dependencies/test_prepare.py
