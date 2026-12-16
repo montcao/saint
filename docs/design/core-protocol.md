@@ -182,3 +182,30 @@ claim this event capability.
 Run `make core-check` for formatting, clippy and Rust tests using the pinned crate
 toolchain. The existing `make check` still verifies the Go implementation; CI
 runs both. No build/install path selects the Rust executable for existing users.
+
+### Experimental planner journal
+
+The Rust library includes a bounded, version-1 planner event journal. It does
+not enable any protocol mutation: capabilities remain `ready:false`. A future
+runtime owner must register a dedicated owner-only directory outside every
+guest mount, under trusted ancestors. This library does not register workspaces,
+validate mounted paths, assign consumer identities or execute commands.
+
+A stable private lock file excludes cooperative controllers across processes.
+Journal files are opened relative to the retained directory descriptor, without
+following symlinks; shared, nonregular and multiply linked files are refused.
+Each transition is replay-validated and checksummed. Before a planned command
+is returned, its full history is written to an exclusively created pending
+file, synchronized, renamed over the journal and the directory synchronized.
+Cancellation survives reopening. Reopening never returns a command to replay.
+Same-user host processes remain trusted; the checksum detects accidental
+corruption, not an attacker who can rewrite private host state.
+
+Any write failure poisons the current controller. A retained pending file,
+missing established journal, invalid schema/history or checksum mismatch fails
+closed and requires investigation; no automatic deletion or force-unlock is
+provided. History is capped at 4,096 events and one MiB, after which transitions
+are refused. Compaction, durable request fingerprints/idempotency and resource
+admission remain required before enabling lifecycle mutations. Tests inject
+write/sync/rename-boundary failures; they do not prove power-loss durability on
+Apple filesystems or establish native VM creation/termination evidence.
