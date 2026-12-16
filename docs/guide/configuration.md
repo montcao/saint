@@ -504,3 +504,28 @@ saint registers or validates the runtime's local repository@digest reference.
 An external process deleting that reference between inspection and execution
 can still cause a registry lookup; the digest remains fixed. Do not mutate
 active session image references externally.
+
+### Bounded proxy event replay
+
+`saint proxy log -replay -session SESSION -n 50` returns a version-1 JSON
+page in journal order, with opaque event cursors, observation timestamps,
+record types and HTTP status where observed. Pass the returned `cursor` with
+`-cursor` to continue. Cursors are bound to a session; they are identifiers,
+not authorization. Access relies on the private host state directory.
+
+This is a finite snapshot interface, not a live subscription. Pages contain
+at most 1000 events; input is limited to 16 regular journal files of at most
+8 MiB each. Larger files fail explicitly. Slow output consumers never block
+the proxy writer. Existing journal retention and request-recording settings
+still apply. Events exclude paths, payloads, headers and credential values.
+
+`gap: true` means continuity cannot be established: legacy records without
+IDs, dropped or malformed records, truncated retention, or an unavailable
+cursor. A missing cursor returns an empty cursor; restart replay without a
+cursor to obtain retained history. Deduplicate by event cursor when retrying.
+Rotation or concurrent writes can cause a gap; this is not an atomic audit
+snapshot. Proxy restart preserves persisted event identities.
+
+This interface currently reports proxy observations only. Lifecycle events,
+live subscriptions and native reconnect qualification remain outstanding;
+network events do not establish agent progress, completion or confirmed stop.

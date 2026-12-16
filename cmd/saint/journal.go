@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,8 +85,9 @@ type journalUsage struct {
 // to read. There is deliberately no field for a body, a header set, or a
 // credential of any kind.
 type journalRecord struct {
-	Time time.Time `json:"ts"`
-	Kind string    `json:"kind"`
+	EventID string    `json:"event_id,omitempty"`
+	Time    time.Time `json:"ts"`
+	Kind    string    `json:"kind"`
 
 	// SessionID attributes the request. Empty means the caller presented no
 	// token saint recognises - which is worth seeing, because it is something
@@ -246,6 +249,11 @@ func (j *journal) writeLine(rec journalRecord) {
 	if j.beforeWrite != nil {
 		j.beforeWrite()
 	}
+	var identity [16]byte
+	if _, err := rand.Read(identity[:]); err != nil {
+		return
+	}
+	rec.EventID = hex.EncodeToString(identity[:])
 	line, err := json.Marshal(rec.sanitized())
 	if err != nil {
 		return

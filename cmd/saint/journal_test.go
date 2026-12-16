@@ -37,6 +37,7 @@ func testRecord(path string) journalRecord {
 
 // encodedSize is the number of bytes one record occupies in the file.
 func encodedSize(t *testing.T, rec journalRecord) int64 {
+	rec.EventID = strings.Repeat("0", 32)
 	t.Helper()
 	line, err := json.Marshal(rec.sanitized())
 	if err != nil {
