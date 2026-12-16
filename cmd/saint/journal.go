@@ -131,6 +131,7 @@ type journalRecord struct {
 
 // journal appends records to a size-rotated file from a single goroutine.
 type journal struct {
+	events   eventHub
 	path     string
 	maxBytes int64
 	keep     int
@@ -201,6 +202,7 @@ func (j *journal) Close() {
 	j.closeOnce.Do(func() {
 		// Stop accepting before signalling, so the drain below terminates.
 		j.closed.Store(true)
+		j.events.close()
 		close(j.quit)
 	})
 	select {
@@ -275,6 +277,9 @@ func (j *journal) writeLine(rec journalRecord) {
 	}
 	n, err := j.file.Write(line)
 	j.size += int64(n)
+	if err == nil && n == len(line) {
+		j.events.publish(rec)
+	}
 	if err != nil {
 		// Drop the handle rather than looping on a broken one; the next record
 		// reopens. A full disk must cost log lines, not the proxy.

@@ -84,6 +84,7 @@ type controlAnswer struct {
 
 // controlHandlers is what the proxy process answers with.
 type controlHandlers struct {
+	events    func(string, *controlConn)
 	summary   func(string)
 	listeners func() []string
 	listen    func(ctx context.Context, sessionID string) (string, error)
@@ -172,6 +173,12 @@ func handleControl(conn net.Conn, h controlHandlers, logf func(string, ...any)) 
 	_ = conn.SetReadDeadline(time.Time{})
 
 	switch req.Op {
+	case "events":
+		if h.events == nil {
+			c.send(controlResponse{Error: "events unavailable"})
+			return
+		}
+		h.events(req.Session, c)
 	case controlOpSummary:
 		if h.summary == nil {
 			_ = c.send(controlResponse{Error: "summary unavailable"})

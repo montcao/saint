@@ -529,3 +529,13 @@ snapshot. Proxy restart preserves persisted event identities.
 This interface currently reports proxy observations only. Lifecycle events,
 live subscriptions and native reconnect qualification remain outstanding;
 network events do not establish agent progress, completion or confirmed stop.
+
+`saint proxy log -follow-events -session SESSION` follows committed proxy
+observations over the private control socket. It starts with an explicit gap:
+this command does not atomically hand off a snapshot replay. Reconnect using
+retained cursors to recover history and deduplicate by cursor. At most 32
+observers receive queues of 64 events. Overflow emits a gap and disconnects;
+a blocked socket write expires after two seconds. There are no activity timers.
+Usage counters and allowlisted decision/reason fields are included. Unknown
+runtime status strings remain unknown, never confirmed stopped. Lifecycle
+publication and authoritative process exit observations remain outstanding.

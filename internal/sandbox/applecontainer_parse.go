@@ -94,7 +94,7 @@ func stateFromString(raw string) SandboxState {
 	case "stopped", "exited", "created":
 		return StateStopped
 	default:
-		return StateStopped
+		return StateUnknown
 	}
 }
 
