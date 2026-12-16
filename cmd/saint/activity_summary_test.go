@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -81,7 +82,7 @@ func TestSummaryConcurrentUpdatesAndBounds(t *testing.T) {
 		t.Fatal("unbounded host tracking")
 	}
 	for i := range summarySessionLimit + 10 {
-		s.refresh(fmt.Sprintf("s%d", i))
+		s.change(fmt.Sprintf("s%d", i), "", false, true)
 	}
 	if len(s.states) != summarySessionLimit {
 		t.Fatal("unbounded session tracking")
@@ -110,4 +111,70 @@ func TestSummaryRejectsReusedPane(t *testing.T) {
 		t.Fatal("no pane check")
 	}
 	s.close()
+}
+
+func TestSummaryRefreshReclaimsDeletedSessions(t *testing.T) {
+	st := store.New(t.TempDir())
+	s := newActivitySummary(st)
+	defer s.cancel()
+	for i := range summarySessionLimit {
+		id := fmt.Sprintf("s%d", i)
+		if err := st.AddSession(store.Session{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		s.reached(id, "example.com")
+	}
+	s.refused("s1")
+	if _, err := st.RemoveSession("s0"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddSession(store.Session{ID: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	s.refresh("new")
+	if s.states["new"] == nil || s.states["s0"] != nil || len(s.states) != summarySessionLimit {
+		t.Fatal("deleted session prevented new summary")
+	}
+	if s.states["s1"].refusals != 1 || len(s.states["s1"].hosts) != 1 {
+		t.Fatal("retained counts lost")
+	}
+}
+
+func TestSummaryRefreshPreservesCountsWhenStoreUnreadable(t *testing.T) {
+	st := store.New(t.TempDir())
+	if err := st.AddSession(store.Session{ID: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	s := newActivitySummary(st)
+	defer s.cancel()
+	s.reached("abc", "example.com")
+	if err := os.WriteFile(st.Paths().SessionsPath, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s.refresh("abc")
+	if len(s.states["abc"].hosts) != 1 {
+		t.Fatal("read failure discarded observations")
+	}
+}
+
+func TestSummaryConcurrentRefreshPreservesRetainedCounts(t *testing.T) {
+	st := store.New(t.TempDir())
+	if err := st.AddSession(store.Session{ID: "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	s := newActivitySummary(st)
+	defer s.cancel()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 100 {
+				s.refused("abc")
+				s.refresh("abc")
+			}
+		})
+	}
+	wg.Wait()
+	if s.states["abc"].refusals != 400 {
+		t.Fatal("concurrent refresh lost refusals")
+	}
 }
