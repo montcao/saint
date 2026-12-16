@@ -156,8 +156,11 @@ func (s *Service) normalizeRepoPath(raw string) (string, error) {
 	if samePath(resolved, home) {
 		return "", errors.New("repo path cannot be your home directory")
 	}
-	stateRoot := resolveOrSelf(s.Store.Paths().Root)
-	if underPath(resolved, stateRoot) || underPath(stateRoot, resolved) {
+	overlap, err := directoryOverlap(resolved, s.Store.Paths().Root)
+	if err != nil {
+		return "", errors.New("cannot establish Saint state isolation")
+	}
+	if overlap {
 		return "", errors.New("repo path cannot overlap Saint state")
 	}
 

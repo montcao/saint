@@ -225,10 +225,13 @@ func (s *Service) validateStateIsolation(repos []sandbox.Repo) error {
 	for _, row := range rows {
 		all = append(all, row.Repos...)
 	}
-	state := resolveOrSelf(s.Store.Paths().Root)
+	state := s.Store.Paths().Root
 	for _, repo := range all {
-		path := resolveOrSelf(repo.Path)
-		if path == "" || underPath(state, path) || underPath(path, state) {
+		overlap, err := directoryOverlap(repo.Path, state)
+		if err != nil {
+			return errors.New("cannot establish session state isolation")
+		}
+		if overlap {
 			return errors.New("session state overlaps project mounts; remove the overlapping session first")
 		}
 	}
