@@ -364,13 +364,15 @@ func (p *egressPrompter) servePrompt(sessionID string, conn *controlConn) {
 			answer := egress.AnswerDeny
 			if a.Allow {
 				answer = egress.AnswerAlways
-				// Saved before the guest is let through, so the next request
-				// to this host from any session is not asked about again.
-				if err := p.allow(q.Host); err != nil {
-					p.logf("session=%s allowed %s, but saving it failed: %v", sessionID, q.Host, err)
-				}
+
 			}
-			if p.broker.Answer(q.ID, answer) {
+			if p.broker.AnswerBeforeRelease(q, answer, func() {
+				if a.Allow {
+					if err := p.allow(q.Host); err != nil {
+						p.logf("saving host allow failed: %v", err)
+					}
+				}
+			}) {
 				p.logf("session=%s %s: %s", sessionID, q.Host, answer)
 			}
 		case <-q.Done():
