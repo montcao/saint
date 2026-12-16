@@ -230,6 +230,12 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if p.forward != nil {
+		if allowed, explicit := p.forward.allowsSession(sessionID, upstream.Hostname()); explicit && !allowed {
+			http.Error(w, "session egress policy denied", http.StatusForbidden)
+			return
+		}
+	}
 	// Limits come next, before the credential is fetched: a request that is
 	// going to be refused should never reach the keychain, let alone the key.
 	limited, ok := p.enforceLimits(w, r, sessionID)

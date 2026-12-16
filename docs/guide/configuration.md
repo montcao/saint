@@ -529,3 +529,30 @@ snapshot. Proxy restart preserves persisted event identities.
 This interface currently reports proxy observations only. Lifecycle events,
 live subscriptions and native reconnect qualification remain outstanding;
 network events do not establish agent progress, completion or confirmed stop.
+
+### Immutable session egress policy
+
+`saint new -egress-policy policy.json` snapshots a versioned policy for that
+session. This replaces both saved installation rules and the shipped host
+allowlist; changing global rules cannot widen this session. The file must be a
+regular file, not a symlink, at most 64 KiB, containing one JSON object:
+
+```json
+{"version":1,"allow":["github.com"],"deny":[],"unknown":"deny"}
+```
+
+Deny rules take precedence; an empty allow list denies every destination.
+Rules accept hostnames and IPv4 addresses, optionally `*.example.com` to match
+the domain and its subdomains. Ports, URLs and IPv6 literals are not accepted.
+The canonical snapshot and SHA-256 identity are persisted with the session;
+egress journal decisions include the identity and `session` policy scope.
+Missing sessions or invalid snapshots fail closed. No approval provider is
+needed. `unknown: "ask"` is currently rejected for explicit session policies;
+non-pane approval handling remains pending. Sessions without an explicit policy
+retain installation rules and the existing herdr approval behavior.
+
+Scoped sessions require a proxy advertising session-policy version 1 before
+creation and start. An already-running older proxy is rejected; saint does not
+restart that shared daemon automatically. Stop it explicitly before retrying.
+The same policy gates provider API routes before any credential lookup as well
+as forward-proxy destinations.

@@ -130,3 +130,27 @@ func TestPingWithNoProxy(t *testing.T) {
 		t.Fatal("pingProxy() = true with nothing listening")
 	}
 }
+
+func TestSessionPolicyCapabilityRejectsOldDaemon(t *testing.T) {
+	path := filepath.Join(shortSocketDir(t), "proxy.sock")
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		c, e := ln.Accept()
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		conn := newControlConn(c)
+		var req controlRequest
+		if conn.receive(&req) == nil {
+			_ = conn.send(controlResponse{OK: true})
+		}
+	}()
+	if err := requireSessionPolicy(context.Background(), path); err == nil {
+		t.Fatal("accepted old daemon")
+	}
+}

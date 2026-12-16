@@ -148,10 +148,12 @@ const (
 // DecisionEvent is one ruling on a forward-proxied host, for a caller to
 // record. It names the host, never a path, header or payload.
 type DecisionEvent struct {
-	SessionID string
-	Host      string
-	Decision  Decision
-	Reason    string
+	PolicyIdentity string
+	PolicyScope    string
+	SessionID      string
+	Host           string
+	Decision       Decision
+	Reason         string
 }
 
 // defaultAllowedHosts are the hosts an agent needs before it can do anything at

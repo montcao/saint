@@ -156,6 +156,18 @@ func newProxyRuntime(st *store.Store, kc *keychain.Keychain, containerPath strin
 // the 169.254.169.254 metadata address.
 func sessionForward(prompter *egressPrompter, policy *livePolicy, jr *journal) *proxy.ForwardConfig {
 	return &proxy.ForwardConfig{
+		SessionPolicy: func(id string) (*store.EgressPolicy, error) {
+			rows, err := policy.store.LoadSessions()
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				if row.ID == id {
+					return row.EgressPolicy, nil
+				}
+			}
+			return nil, fmt.Errorf("session policy unavailable")
+		},
 		Enforce:    true,
 		Ask:        prompter.Ask,
 		LivePolicy: policy.get,

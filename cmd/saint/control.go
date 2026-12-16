@@ -51,8 +51,9 @@ type controlRequest struct {
 }
 
 type controlResponse struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	SessionPolicyVersion int    `json:"session_policy_version,omitempty"`
+	OK                   bool   `json:"ok"`
+	Error                string `json:"error,omitempty"`
 
 	// ping
 	PID       int      `json:"pid,omitempty"`
@@ -180,7 +181,7 @@ func handleControl(conn net.Conn, h controlHandlers, logf func(string, ...any)) 
 		h.summary(req.Session)
 		_ = c.send(controlResponse{OK: true})
 	case controlOpPing:
-		resp := controlResponse{OK: true, PID: os.Getpid()}
+		resp := controlResponse{OK: true, PID: os.Getpid(), SessionPolicyVersion: 1}
 		if h.listeners != nil {
 			resp.Listeners = h.listeners()
 		}
@@ -247,4 +248,15 @@ func pingProxy(path string) bool {
 	defer cancel()
 	_, err := controlCall(ctx, path, controlRequest{Op: controlOpPing})
 	return err == nil
+}
+
+func requireSessionPolicy(ctx context.Context, path string) error {
+	resp, err := controlCall(ctx, path, controlRequest{Op: controlOpPing})
+	if err != nil {
+		return err
+	}
+	if resp.SessionPolicyVersion != 1 {
+		return fmt.Errorf("running proxy does not support session policy; stop it explicitly before starting a scoped session")
+	}
+	return nil
 }

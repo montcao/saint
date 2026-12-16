@@ -2,10 +2,13 @@ package proxy
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/montcao/saint/internal/store"
 )
 
 // ForwardConfig turns the forward-proxy path on.
@@ -14,6 +17,8 @@ import (
 // request is refused with 405 and nothing is dialled, which is what this proxy
 // did before this file existed.
 type ForwardConfig struct {
+	// SessionPolicy overrides all installation and shipped rules; lookup errors deny.
+	SessionPolicy func(string) (*store.EgressPolicy, error)
 	// AllowAnonymous accepts forward-proxied traffic that carries no session
 	// credential.
 	//
@@ -194,6 +199,9 @@ func (p *Proxy) forwardSettings() ForwardSettings {
 // through here, because a policy that applied to one and not the other would be
 // a policy with a documented way around it.
 func (f *forwarder) allows(ctx context.Context, sessionID, host string) bool {
+	if allowed, explicit := f.allowsSession(sessionID, host); explicit {
+		return allowed
+	}
 	policy := f.cfg.Policy
 	if f.cfg.LivePolicy != nil {
 		policy = f.cfg.LivePolicy()
@@ -227,4 +235,32 @@ func (f *forwarder) allows(ctx context.Context, sessionID, host string) bool {
 // show it beside the saved one.
 func DefaultAllowedHosts() []string {
 	return slices.Clone(defaultAllowedHosts)
+}
+
+func (f *forwarder) allowsSession(sessionID, host string) (bool, bool) {
+	if f.cfg.SessionPolicy != nil {
+		scoped, err := f.cfg.SessionPolicy(sessionID)
+		if err == nil && scoped != nil {
+			scoped, err = scoped.Snapshot()
+			if err == nil && scoped.Unknown != "deny" {
+				err = fmt.Errorf("unsupported session policy unknown mode")
+			}
+		}
+		if err != nil || scoped != nil {
+			decision, reason, identity := DecisionDeny, "session-policy-unavailable", ""
+			if err == nil {
+				identity = scoped.Identity
+				reason = "session-policy"
+				policy := &HostPolicy{Allow: scoped.Allow, Deny: scoped.Deny}
+				if len(scoped.Allow) > 0 && policy.permits(host) {
+					decision = DecisionAllow
+				}
+			}
+			if f.cfg.OnDecision != nil {
+				f.cfg.OnDecision(DecisionEvent{SessionID: sessionID, Host: host, Decision: decision, Reason: reason, PolicyIdentity: identity, PolicyScope: "session"})
+			}
+			return decision == DecisionAllow, true
+		}
+	}
+	return true, false
 }

@@ -21,13 +21,14 @@ import (
 )
 
 type CreateRequest struct {
-	Name     string
-	Repos    []sandbox.Repo
-	Runtime  sandbox.Runtime
-	Prompt   string
-	Resume   bool
-	MemoryGB int
-	CPUs     int
+	EgressPolicy *store.EgressPolicy
+	Name         string
+	Repos        []sandbox.Repo
+	Runtime      sandbox.Runtime
+	Prompt       string
+	Resume       bool
+	MemoryGB     int
+	CPUs         int
 
 	// Credential names which credential this session should carry, using the
 	// same specs as ~/.saint/config.json. Empty means the configured default.
@@ -44,10 +45,11 @@ type CreateRequest struct {
 }
 
 type Service struct {
-	Store   *store.Store
-	Sandbox sandbox.Sandbox
-	Workdir string
-	Now     func() time.Time
+	RequireSessionPolicy func(context.Context) error
+	Store                *store.Store
+	Sandbox              sandbox.Sandbox
+	Workdir              string
+	Now                  func() time.Time
 
 	// Credentials resolves a credential spec to a source. Nil means no
 	// subscription is available and every session falls back to key mode
@@ -79,6 +81,21 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 		return store.Session{}, errors.New("service is not configured")
 	}
 
+	snapshot, err := req.EgressPolicy.Snapshot()
+	if err != nil {
+		return store.Session{}, err
+	}
+	if snapshot != nil && snapshot.Unknown != "deny" {
+		return store.Session{}, errors.New("session egress ask is not supported yet")
+	}
+	if snapshot != nil {
+		if s.RequireSessionPolicy == nil {
+			return store.Session{}, errors.New("session policy capability unavailable")
+		}
+		if err := s.RequireSessionPolicy(ctx); err != nil {
+			return store.Session{}, err
+		}
+	}
 	cfg, err := s.Store.EnsureConfig()
 	if err != nil {
 		return store.Session{}, err
@@ -156,6 +173,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 	}
 
 	session := store.Session{
+		EgressPolicy:         snapshot,
 		ID:                   id,
 		AgentVersion:         image.Version,
 		ImageDigest:          image.Digest,
@@ -287,6 +305,21 @@ func (s *Service) sessionProxyURL(ctx context.Context, cfg store.Config, network
 }
 
 func (s *Service) Start(ctx context.Context, id string) error {
+	rows, err := s.Store.LoadSessions()
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		if row.ID == id && row.EgressPolicy != nil {
+			if s.RequireSessionPolicy == nil {
+				return errors.New("session policy capability unavailable")
+			}
+			if err := s.RequireSessionPolicy(ctx); err != nil {
+				return err
+			}
+		}
+	}
+
 	// A ready signal left by the last run would let the restarted guest start
 	// its agent before the proxy listens again.
 	_ = os.Remove(filepath.Join(s.Store.Paths().SessionsDir, id, sandbox.ProxyReadyFile))

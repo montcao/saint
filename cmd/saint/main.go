@@ -115,6 +115,12 @@ func run(ctx context.Context, args []string) error {
 		HostClaudeDir: os.Getenv("CLAUDE_CONFIG_DIR"),
 		GitIdentity:   hostGitIdentity,
 	}
+	svc.RequireSessionPolicy = func(ctx context.Context) error {
+		if err := newProxyStarter(st).ensure(ctx); err != nil {
+			return err
+		}
+		return requireSessionPolicy(ctx, st.Paths().ControlSocket)
+	}
 	svc.Credentials = func(spec string) (credential.Source, error) {
 		return sessionCredential(st, kc, spec)
 	}
@@ -391,6 +397,7 @@ func runKeychain(ctx context.Context, kc *keychain.Keychain, args []string) erro
 
 func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
+	egressFile := fs.String("egress-policy", "", "immutable session policy JSON; replaces global and shipped rules")
 	runtimeFlag := fs.String("rt", "", "runtime: claude or codex")
 	nameFlag := fs.String("name", "", "session name")
 	promptFlag := fs.String("p", "", "initial prompt")
@@ -405,6 +412,10 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 		return err
 	}
 
+	egress, err := readEgressPolicy(*egressFile)
+	if err != nil {
+		return err
+	}
 	var runtime sandbox.Runtime
 	switch strings.TrimSpace(*runtimeFlag) {
 	case "", "claude":
@@ -421,6 +432,7 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 	}
 
 	return startAndAttach(ctx, deps, newPrompter(os.Stdin), os.Stdout, session.CreateRequest{
+		EgressPolicy:    egress,
 		Name:            *nameFlag,
 		Repos:           repos,
 		Runtime:         runtime,
