@@ -26,6 +26,8 @@ const defaultJournalLimit = 50
 
 func runProxyLog(st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("proxy log", flag.ContinueOnError)
+	replayFlag := fs.Bool("replay", false, "bounded versioned event replay, oldest first")
+	cursorFlag := fs.String("cursor", "", "opaque replay cursor")
 	sessionFlag := fs.String("session", "", "only records for this session id")
 	jsonFlag := fs.Bool("json", false, "one JSON object per line, most recent first")
 	limitFlag := fs.Int("n", defaultJournalLimit, "how many records to show; 0 for all")
@@ -39,6 +41,12 @@ func runProxyLog(st *store.Store, args []string) error {
 	}
 	paths := st.Paths()
 
+	if *replayFlag {
+		return replayJournal(os.Stdout, paths.ProxyLogPath, cfg.ProxyLogKeepFilesOrDefault(), *sessionFlag, *cursorFlag, *limitFlag)
+	}
+	if *cursorFlag != "" {
+		return fmt.Errorf("cursor requires -replay")
+	}
 	records, err := readJournal(paths.ProxyLogPath, cfg.ProxyLogKeepFilesOrDefault(), *sessionFlag, *limitFlag)
 	if err != nil {
 		return err
