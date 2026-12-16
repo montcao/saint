@@ -79,8 +79,32 @@ func (s *activitySummary) change(id, host string, refusal, refresh bool) {
 }
 func (s *activitySummary) reached(id, host string) { s.change(id, host, false, false) }
 func (s *activitySummary) refused(id string)       { s.change(id, "", true, false) }
-func (s *activitySummary) refresh(id string)       { s.change(id, "", false, true) }
-func (s *activitySummary) close()                  { s.cancel(); <-s.done }
+
+// refresh is an attachment/control operation, never a proxy request callback.
+func (s *activitySummary) refresh(id string) {
+	s.mu.Lock()
+	previous := make(map[string]*summaryState, len(s.states))
+	for id, state := range s.states {
+		previous[id] = state
+	}
+	s.mu.Unlock()
+	sessions, err := s.store.LoadSessions()
+	if err == nil {
+		live := make(map[string]bool, len(sessions))
+		for _, session := range sessions {
+			live[session.ID] = true
+		}
+		s.mu.Lock()
+		for oldID, state := range previous {
+			if !live[oldID] && s.states[oldID] == state {
+				delete(s.states, oldID)
+			}
+		}
+		s.mu.Unlock()
+	}
+	s.change(id, "", false, true)
+}
+func (s *activitySummary) close() { s.cancel(); <-s.done }
 
 type summarySnapshot struct {
 	hosts    int
@@ -125,6 +149,15 @@ func (s *activitySummary) loop() {
 		sessions, err := s.store.LoadSessions()
 		if err != nil {
 			continue
+		}
+		live := make(map[string]bool, len(sessions))
+		for _, session := range sessions {
+			live[session.ID] = true
+		}
+		for id := range last {
+			if !live[id] {
+				delete(last, id)
+			}
 		}
 		for _, session := range sessions {
 			v, ok := snapshots[session.ID]
