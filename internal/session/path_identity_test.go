@@ -8,7 +8,10 @@ import (
 )
 
 func TestDirectoryOverlapIdentity(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "state")
 	alias := filepath.Join(root, "alias")
 	child := filepath.Join(alias, "child")
@@ -55,7 +58,10 @@ func TestDirectoryOverlapIdentity(t *testing.T) {
 }
 
 func TestDirectoryOverlapSymlink(t *testing.T) {
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	state := filepath.Join(root, "state")
 	child := filepath.Join(state, "child")
 	if err := os.MkdirAll(child, 0700); err != nil {
