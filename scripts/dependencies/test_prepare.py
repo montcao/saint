@@ -9,7 +9,16 @@ import zipfile
 import os
 import time
 import unittest
+from contextlib import contextmanager
 from prepare import entries, prepare, deadline
+
+
+@contextmanager
+def canonical_tempdir(**kwargs):
+    # macOS exposes temporary roots through /var -> /private/var. Tests use
+    # canonical fixtures; the broker deliberately continues refusing aliases.
+    with tempfile.TemporaryDirectory(**kwargs) as root:
+        yield Path(root).resolve(strict=True)
 
 
 class PreparationTests(unittest.TestCase):
@@ -21,13 +30,13 @@ class PreparationTests(unittest.TestCase):
         return json.dumps(dict(version=1, wheels=[wheel])).encode()
 
     def test_verified_artifacts_only(self):
-        with tempfile.TemporaryDirectory() as parent:
+        with canonical_tempdir() as parent:
             path = prepare(self.lock(), parent, lambda _: io.BytesIO(b'wheel'))
             self.assertEqual((path / 'demo-1-py3-none-any.whl').read_bytes(), b'wheel')
             self.assertEqual(sorted(p.name for p in path.iterdir()), ['demo-1-py3-none-any.whl', 'lock.json'])
 
     def test_integrity_failure_removes_partial_output(self):
-        with tempfile.TemporaryDirectory() as parent:
+        with canonical_tempdir() as parent:
             with self.assertRaises(ValueError):
                 prepare(self.lock(), parent, lambda _: io.BytesIO(b'wrong'))
             self.assertEqual(list(Path(parent).iterdir()), [])
@@ -48,8 +57,19 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaises(TimeoutError), deadline(0.01):
             time.sleep(2)
 
+    def test_canonical_fixture_under_aliased_temp_root(self):
+        with canonical_tempdir() as root:
+            actual = root / 'actual'
+            actual.mkdir(mode=0o700)
+            alias = root / 'alias'
+            alias.symlink_to(actual, target_is_directory=True)
+            with canonical_tempdir(dir=alias) as fixture:
+                self.assertEqual(fixture.parent, actual)
+                result = prepare(self.lock(), fixture, lambda _: io.BytesIO(b'wheel'))
+                self.assertTrue(result.is_dir())
+
     def test_refuses_symlink_parent(self):
-        with tempfile.TemporaryDirectory() as root:
+        with canonical_tempdir() as root:
             parent = Path(root) / 'private'
             parent.mkdir(mode=0o700)
             link = Path(root) / 'link'
@@ -58,7 +78,7 @@ class PreparationTests(unittest.TestCase):
                 prepare(self.lock(), link, lambda _: io.BytesIO(b'wheel'))
 
     def test_directory_replacement_cannot_redirect_output(self):
-        with tempfile.TemporaryDirectory() as root:
+        with canonical_tempdir() as root:
             parent = Path(root) / 'private'
             parent.mkdir(mode=0o700)
             moved = Path(root) / 'moved'
@@ -81,7 +101,7 @@ class PreparationTests(unittest.TestCase):
             wheel.writestr('demo-1.dist-info/WHEEL', 'Wheel-Version: 1.0\nGenerator: fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
             wheel.writestr('demo-1.dist-info/RECORD', '')
         content = archive.getvalue()
-        with tempfile.TemporaryDirectory() as root:
+        with canonical_tempdir() as root:
             prepared = prepare(self.lock(sha256=hashlib.sha256(content).hexdigest()), root,
                                lambda _: io.BytesIO(content))
             target = Path(root) / 'installed'
