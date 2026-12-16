@@ -248,6 +248,19 @@ func (j *journal) flushDropped(at time.Time) {
 }
 
 func (j *journal) writeLine(rec journalRecord) {
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		lost := int64(1)
+		if rec.Kind == journalKindDrop && rec.Dropped > 0 {
+			lost = int64(rec.Dropped)
+		}
+		j.dropped.Add(lost)
+		j.events.publish(journalRecord{Time: rec.Time, Kind: journalKindDrop})
+	}()
+
 	if j.beforeWrite != nil {
 		j.beforeWrite()
 	}
@@ -278,9 +291,10 @@ func (j *journal) writeLine(rec journalRecord) {
 	n, err := j.file.Write(line)
 	j.size += int64(n)
 	if err == nil && n == len(line) {
+		committed = true
 		j.events.publish(rec)
 	}
-	if err != nil {
+	if err != nil || n != len(line) {
 		// Drop the handle rather than looping on a broken one; the next record
 		// reopens. A full disk must cost log lines, not the proxy.
 		j.closeFile()

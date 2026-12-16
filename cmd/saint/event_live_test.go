@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -105,5 +106,80 @@ func TestEventHubRejectedSilentPeerIsBounded(t *testing.T) {
 	case <-done:
 	case <-time.After(3 * time.Second):
 		t.Fatal("rejection blocked indefinitely")
+	}
+}
+
+func TestJournalDiskFailureEmitsLiveGapAndRetainsDropCount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := newJournalWriter(path, 1<<20, 2)
+	defer j.closeFile()
+	sub, err := j.events.subscribe("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := journalRecord{SessionID: "a", Kind: journalKindRequest}
+	j.write(rec)
+	if (<-sub.events).Gap {
+		t.Fatal("first record failed")
+	}
+	// Closing the handle injects a write failure without touching unrelated files.
+	j.file.Close()
+	j.write(rec)
+	if !(<-sub.events).Gap {
+		t.Fatal("disk failure hidden from live observer")
+	}
+	if j.dropped.Load() != 1 {
+		t.Fatal("loss not retained for replay")
+	}
+	j.write(rec)
+	if !(<-sub.events).Gap {
+		t.Fatal("recovered journal omitted drop record")
+	}
+	if (<-sub.events).Gap {
+		t.Fatal("recovered event missing")
+	}
+	if j.dropped.Load() != 0 {
+		t.Fatal("loss count did not drain")
+	}
+}
+func TestJournalOpenFailureRetainsLossAcrossRepeatedDropFailure(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	j := newJournalWriter(path, 1<<20, 2)
+	defer j.closeFile()
+	sub, _ := j.events.subscribe("a")
+	rec := journalRecord{SessionID: "a", Kind: journalKindRequest}
+	j.write(rec)
+	if !(<-sub.events).Gap {
+		t.Fatal("missing open failure gap")
+	}
+	j.write(rec)
+	if j.dropped.Load() != 2 {
+		t.Fatalf("lost count=%d", j.dropped.Load())
+	}
+	os.Remove(path)
+	j.write(rec)
+	records := readAllRecords(t, path, 2)
+	if len(records) != 2 || records[1].Dropped != 2 {
+		t.Fatalf("recovered records=%+v", records)
+	}
+}
+
+func TestJournalRotationFailureEmitsGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := newJournalWriter(path, 1, 2)
+	defer j.closeFile()
+	sub, _ := j.events.subscribe("a")
+	rec := journalRecord{SessionID: "a", Kind: journalKindRequest}
+	j.write(rec)
+	<-sub.events
+	// A nonempty directory blocks retirement of the current file.
+	os.Mkdir(path+".1", 0700)
+	os.WriteFile(filepath.Join(path+".1", "held"), []byte("x"), 0600)
+	j.write(rec)
+	if !(<-sub.events).Gap || j.dropped.Load() != 1 {
+		t.Fatal("rotation failure omitted gap")
 	}
 }
