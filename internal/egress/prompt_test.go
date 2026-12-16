@@ -253,3 +253,28 @@ func TestApprovalCommitBeforeRelease(t *testing.T) {
 		t.Fatal("waiter released before commit")
 	}
 }
+
+func TestCanceledAskerCannotCommitApproval(t *testing.T) {
+	registered := make(chan struct{})
+	release := make(chan struct{})
+	b := New(func(string) { close(registered); <-release })
+	ctx, cancel := context.WithCancel(context.Background())
+	result := make(chan Answer, 1)
+	go func() { result <- b.Ask(ctx, "one", "example.com") }()
+	<-registered
+	q := b.Pending("one")[0]
+	cancel()
+	// Disable notification for resolution while the original notification waits.
+	b.notify = nil
+	committed := false
+	if b.AnswerBeforeRelease(q, AnswerAlways, func() { committed = true }) {
+		t.Fatal("canceled answer accepted")
+	}
+	if committed {
+		t.Fatal("canceled answer persisted")
+	}
+	close(release)
+	if got := <-result; got != AnswerUnanswered {
+		t.Fatalf("got %v", got)
+	}
+}

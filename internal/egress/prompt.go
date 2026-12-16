@@ -54,6 +54,7 @@ type Question struct {
 	// zero when the asker set none.
 	Deadline time.Time
 
+	ctx    context.Context
 	done   chan struct{}
 	answer Answer
 }
@@ -117,6 +118,7 @@ func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
 			Host:      host,
 			AskedAt:   b.now(),
 			done:      make(chan struct{}),
+			ctx:       ctx,
 		}
 		if deadline, ok := ctx.Deadline(); ok {
 			q.Deadline = deadline
@@ -194,7 +196,7 @@ func (b *Broker) AnswerBeforeRelease(question Question, answer Answer, commit fu
 		b.mu.Unlock()
 		return false
 	}
-	valid := (answer == AnswerAlways || answer == AnswerDeny) && b.now().Before(q.Deadline)
+	valid := (answer == AnswerAlways || answer == AnswerDeny) && b.now().Before(q.Deadline) && q.ctx.Err() == nil
 	if !valid {
 		answer = AnswerUnanswered
 	}
