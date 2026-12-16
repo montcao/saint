@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 import re
 import ssl
+import stat
+import sys
 import secrets
 import signal
 from contextlib import contextmanager
@@ -155,6 +157,17 @@ def prepare(raw, destination, fetch=None):
         os.close(parent)
 
 
+def read_lock(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    with os.fdopen(fd, 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError('lock must be a regular file')
+        raw = source.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError('lock exceeds 1 MiB')
+    return raw
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('lock')
@@ -162,10 +175,19 @@ def main():
     parser.add_argument('--approve-public-downloads', action='store_true', required=True,
                         help='authorize downloading the exact locked public wheels')
     args = parser.parse_args()
-    with open(args.lock, 'rb') as source:
-        raw = source.read(1024 * 1024 + 1)
-    print(prepare(raw, args.destination))
+    try:
+        raw = read_lock(args.lock)
+    except (OSError, ValueError):
+        print('dependency preparation refused: lock must be a regular, non-symlink file of at most 1 MiB', file=sys.stderr)
+        return 2
+    try:
+        print(prepare(raw, args.destination))
+    except (OSError, ValueError, TypeError, KeyError, TimeoutError):
+        # Do not echo paths, arbitrary malformed lock values or network errors.
+        print('dependency preparation refused: check lock schema, approved URLs, hashes, destination permissions and transfer limits', file=sys.stderr)
+        return 2
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

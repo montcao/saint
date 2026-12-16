@@ -53,6 +53,26 @@ class PreparationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             entries(self.lock(filename='demo.tar.gz'))
 
+    def test_cli_refuses_special_and_oversized_locks(self):
+        with canonical_tempdir() as root:
+            regular = root / 'regular'
+            regular.write_bytes(self.lock())
+            symlink = root / 'symlink'
+            symlink.symlink_to(regular)
+            fifo = root / 'fifo'
+            os.mkfifo(fifo)
+            oversized = root / 'oversized'
+            oversized.write_bytes(b'x' * (1024 * 1024 + 1))
+            for path in (symlink, fifo, oversized):
+                with self.subTest(kind=path.name):
+                    result = subprocess.run([sys.executable, str(Path(__file__).with_name('prepare.py')),
+                                             str(path), str(root), '--approve-public-downloads'],
+                                            capture_output=True, timeout=3)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b'lock must be a regular', result.stderr)
+                    self.assertNotIn(str(root).encode(), result.stderr)
+                    self.assertNotIn(b'Traceback', result.stderr)
+
     def test_deadline_interrupts_slow_transfer(self):
         with self.assertRaises(TimeoutError), deadline(0.01):
             time.sleep(2)
