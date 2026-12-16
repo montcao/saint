@@ -26,6 +26,7 @@ const defaultJournalLimit = 50
 
 func runProxyLog(st *store.Store, args []string) error {
 	fs := flag.NewFlagSet("proxy log", flag.ContinueOnError)
+	followFlag := fs.Bool("follow-events", false, "follow bounded live proxy events; replay separately after reconnect")
 	replayFlag := fs.Bool("replay", false, "bounded versioned event replay, oldest first")
 	cursorFlag := fs.String("cursor", "", "opaque replay cursor")
 	sessionFlag := fs.String("session", "", "only records for this session id")
@@ -41,6 +42,12 @@ func runProxyLog(st *store.Store, args []string) error {
 	}
 	paths := st.Paths()
 
+	if *followFlag {
+		if *replayFlag || *cursorFlag != "" {
+			return fmt.Errorf("live follow and snapshot replay are separate operations")
+		}
+		return followEvents(os.Stdout, paths.ControlSocket, *sessionFlag)
+	}
 	if *replayFlag {
 		return replayJournal(os.Stdout, paths.ProxyLogPath, cfg.ProxyLogKeepFilesOrDefault(), *sessionFlag, *cursorFlag, *limitFlag)
 	}

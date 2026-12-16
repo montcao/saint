@@ -311,6 +311,7 @@ func runProxy(ctx context.Context, st *store.Store, kc *keychain.Keychain, conta
 	}
 	rt.Control = control
 	go serveControl(control, controlHandlers{
+		events:    rt.Journal.events.serve,
 		listeners: rt.Listeners.addrs,
 		listen:    rt.ListenSession,
 		egress:    rt.Prompter.servePrompt,

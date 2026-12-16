@@ -16,12 +16,15 @@ import (
 // Replay is a bounded snapshot. Consumers reconnect with the last cursor;
 // neither a disconnected consumer nor its output writer touches proxy traffic.
 type replayEvent struct {
-	Version  int       `json:"version"`
-	Cursor   string    `json:"cursor"`
-	Observed time.Time `json:"observed_at"`
-	Type     string    `json:"type"`
-	Session  string    `json:"session"`
-	Status   int       `json:"status,omitempty"`
+	Version  int           `json:"version"`
+	Cursor   string        `json:"cursor"`
+	Observed time.Time     `json:"observed_at"`
+	Type     string        `json:"type"`
+	Session  string        `json:"session"`
+	Status   int           `json:"status,omitempty"`
+	Decision string        `json:"decision,omitempty"`
+	Reason   string        `json:"reason,omitempty"`
+	Usage    *journalUsage `json:"usage,omitempty"`
 }
 type replayPage struct {
 	Version int           `json:"version"`
@@ -109,7 +112,7 @@ func replayJournal(out io.Writer, path string, keep int, session, cursor string,
 				continue
 			}
 			page.Cursor = replayCursor(session, r.EventID)
-			page.Events = append(page.Events, replayEvent{1, page.Cursor, r.Time, r.Kind, session, r.Status})
+			page.Events = append(page.Events, safeReplayEvent(r))
 		}
 		if err := scan.Err(); err != nil {
 			return err
@@ -179,4 +182,25 @@ func openReplayFiles(path string, keep int) (files []replayFile, err error) {
 		files = append(files, replayFile{name, f, info})
 	}
 	return files, nil
+}
+
+func safeReplayEvent(r journalRecord) replayEvent {
+	e := replayEvent{Version: 1, Cursor: replayCursor(r.SessionID, r.EventID), Observed: r.Time, Type: r.Kind, Session: r.SessionID, Status: r.Status}
+	if r.Kind == journalKindUsage && r.Usage != nil {
+		u := *r.Usage
+		if u.InputTokens >= 0 && u.OutputTokens >= 0 && u.CacheReadTokens >= 0 && u.CacheCreationTokens >= 0 {
+			e.Usage = &u
+		}
+	}
+	if r.Kind == journalKindEgress {
+		switch r.Decision {
+		case "allow", "deny":
+			e.Decision = r.Decision
+		}
+		switch r.Reason {
+		case "default", "rule", "answer", "unanswered", "observed":
+			e.Reason = r.Reason
+		}
+	}
+	return e
 }

@@ -44,6 +44,7 @@ const (
 	StateAbsent SandboxState = iota
 	StateStopped
 	StateRunning
+	StateUnknown
 )
 
 type Repo struct {
