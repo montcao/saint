@@ -15,6 +15,9 @@ import (
 )
 
 // Answer is what a person said about a host.
+const MaxPending = 128
+const ApprovalTimeout = 2 * time.Minute
+
 type Answer int
 
 const (
@@ -95,9 +98,18 @@ func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
 		return AnswerUnanswered
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, ApprovalTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		return AnswerUnanswered
+	}
 	b.mu.Lock()
 	q, joined := b.find(sessionID, host)
 	if !joined {
+		if len(b.pending) >= MaxPending {
+			b.mu.Unlock()
+			return AnswerUnanswered
+		}
 		b.nextID++
 		q = &Question{
 			ID:        b.nextID,
@@ -166,18 +178,38 @@ func (b *Broker) Pending(sessionID string) []Question {
 // Answering a question that has already gone - because the guest stopped
 // waiting - does nothing: the person answered a prompt that was true when they
 // read it.
-func (b *Broker) Answer(id uint64, answer Answer) bool {
+func (b *Broker) Answer(question Question, answer Answer) bool {
+	return b.AnswerBeforeRelease(question, answer, nil)
+}
+
+// AnswerBeforeRelease validates and consumes the question before invoking commit.
+// The callback must return promptly; waiters remain bounded by their contexts.
+func (b *Broker) AnswerBeforeRelease(question Question, answer Answer, commit func()) bool {
 	if b == nil {
 		return false
 	}
 	b.mu.Lock()
-	q := b.pending[id]
-	b.mu.Unlock()
-	if q == nil || !b.resolve(id, answer) {
+	q := b.pending[question.ID]
+	if q == nil || q.SessionID != question.SessionID || q.Host != question.Host || !q.Deadline.Equal(question.Deadline) {
+		b.mu.Unlock()
 		return false
 	}
+	valid := (answer == AnswerAlways || answer == AnswerDeny) && b.now().Before(q.Deadline)
+	if !valid {
+		answer = AnswerUnanswered
+	}
+	delete(b.pending, q.ID)
+	b.order = removeID(b.order, q.ID)
+	b.mu.Unlock()
+	if valid && commit != nil {
+		commit()
+	}
+	b.mu.Lock()
+	q.answer = answer
+	close(q.done)
+	b.mu.Unlock()
 	b.wake(q.SessionID)
-	return true
+	return valid
 }
 
 // DenyAll refuses every open question for a session as unanswered, for when

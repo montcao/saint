@@ -31,7 +31,7 @@ func TestAnAnsweredQuestionReturnsThatAnswer(t *testing.T) {
 		go func() { got <- b.Ask(context.Background(), "s1", "paste.example") }()
 
 		q := waitForQuestion(t, b, "s1")
-		if !b.Answer(q.ID, answer) {
+		if !b.Answer(q, answer) {
 			t.Fatal("Answer() reported the open question as gone")
 		}
 		if g := <-got; g != answer {
@@ -63,7 +63,7 @@ func TestAGuestGivingUpRemovesTheQuestion(t *testing.T) {
 	default:
 		t.Error("a withdrawn question's Done channel is still open")
 	}
-	if b.Answer(q.ID, AnswerAlways) {
+	if b.Answer(q, AnswerAlways) {
 		t.Error("answering a withdrawn question reported success")
 	}
 }
@@ -92,7 +92,7 @@ func TestConcurrentAsksForOneHostShareAQuestion(t *testing.T) {
 	if pending := b.Pending("s1"); len(pending) != 1 {
 		t.Fatalf("pending = %d questions, want 1 shared question", len(pending))
 	}
-	b.Answer(q.ID, AnswerAlways)
+	b.Answer(q, AnswerAlways)
 	for range askers {
 		if got := <-answers; got != AnswerAlways {
 			t.Errorf("a joined asker got %v, want allow always", got)
@@ -161,7 +161,7 @@ func TestNotifyNamesTheSession(t *testing.T) {
 	done := make(chan struct{})
 	go func() { b.Ask(context.Background(), "s7", "paste.example"); close(done) }()
 	q := waitForQuestion(t, b, "s7")
-	b.Answer(q.ID, AnswerDeny)
+	b.Answer(q, AnswerDeny)
 	<-done
 
 	mu.Lock()
@@ -195,5 +195,61 @@ func TestANilBrokerDenies(t *testing.T) {
 	var b *Broker
 	if got := b.Ask(context.Background(), "s1", "paste.example"); got != AnswerUnanswered {
 		t.Errorf("nil broker Ask() = %v, want deny", got)
+	}
+}
+
+func TestBoundAnswers(t *testing.T) {
+	for _, kind := range []string{"session", "host", "deadline", "expired", "malformed"} {
+		t.Run(kind, func(t *testing.T) {
+			b := New(nil)
+			result := make(chan Answer, 1)
+			go func() { result <- b.Ask(context.Background(), "one", "example.com") }()
+			var q Question
+			for len(b.Pending("one")) == 0 {
+				time.Sleep(time.Millisecond)
+			}
+			q = b.Pending("one")[0]
+			original := q
+			answer := AnswerAlways
+			switch kind {
+			case "session":
+				q.SessionID = "two"
+			case "host":
+				q.Host = "other.example"
+			case "deadline":
+				q.Deadline = q.Deadline.Add(time.Second)
+			case "expired":
+				b.now = func() time.Time { return q.Deadline }
+			case "malformed":
+				answer = Answer(99)
+			}
+			if b.Answer(q, answer) {
+				t.Fatal("invalid answer accepted")
+			}
+			b.DenyAll("one")
+			if got := <-result; got != AnswerUnanswered {
+				t.Fatalf("got %v", got)
+			}
+			if b.Answer(original, AnswerAlways) {
+				t.Fatal("replay accepted")
+			}
+		})
+	}
+}
+
+func TestApprovalCommitBeforeRelease(t *testing.T) {
+	b := New(nil)
+	committed := false
+	result := make(chan bool, 1)
+	go func() { b.Ask(context.Background(), "one", "example.com"); result <- committed }()
+	for len(b.Pending("one")) == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	q := b.Pending("one")[0]
+	if !b.AnswerBeforeRelease(q, AnswerAlways, func() { committed = true }) {
+		t.Fatal("answer rejected")
+	}
+	if !<-result {
+		t.Fatal("waiter released before commit")
 	}
 }
