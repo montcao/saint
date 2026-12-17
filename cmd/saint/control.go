@@ -51,8 +51,9 @@ type controlRequest struct {
 }
 
 type controlResponse struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	StrictSessions bool   `json:"strict_sessions,omitempty"`
+	OK             bool   `json:"ok"`
+	Error          string `json:"error,omitempty"`
 
 	// ping
 	PID       int      `json:"pid,omitempty"`
@@ -180,7 +181,7 @@ func handleControl(conn net.Conn, h controlHandlers, logf func(string, ...any)) 
 		h.summary(req.Session)
 		_ = c.send(controlResponse{OK: true})
 	case controlOpPing:
-		resp := controlResponse{OK: true, PID: os.Getpid()}
+		resp := controlResponse{OK: true, PID: os.Getpid(), StrictSessions: true}
 		if h.listeners != nil {
 			resp.Listeners = h.listeners()
 		}

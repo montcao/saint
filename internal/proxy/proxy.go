@@ -217,6 +217,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The session's mode decides how generously an unknown path is treated, so
 	// it has to be known before routing.
 	mode := p.authMode(sessionID)
+	if mode != AuthKey && mode != AuthSubscription {
+		http.Error(w, "session credential policy unavailable", http.StatusForbidden)
+		return
+	}
 
 	provider, upstream, keyFn, err := p.route(r.URL.Path, r.Header, mode)
 	if err != nil {
@@ -397,10 +401,7 @@ func (p *Proxy) authMode(sessionID string) string {
 	if p.cfg.SessionAuth == nil {
 		return AuthKey
 	}
-	if mode := p.cfg.SessionAuth(sessionID); mode == AuthSubscription {
-		return AuthSubscription
-	}
-	return AuthKey
+	return p.cfg.SessionAuth(sessionID)
 }
 
 // authenticate resolves the inbound credential to a session. Callers may send

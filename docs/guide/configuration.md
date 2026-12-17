@@ -20,11 +20,76 @@ GhostCTO integration, Rust-owned sessions and host-controller/offline-tool
 execution are not enabled by these settings. See the
 [runtime definition](../design/runtime.md) before choosing an integration.
 
-Credential mode is currently a preference: `subscription` may fall back to
-API-key mode. Configuration sharing and egress approvals are installation-wide
-choices. Do not use them as a substitute for the pending per-session strict
-constraints in [#61](https://github.com/montcao/saint/issues/61) or policy in
-[#59](https://github.com/montcao/saint/issues/59).
+Installation credential mode remains a preference: `subscription` may fall
+back to API-key mode. Per-session constraints below override that preference.
+Egress approvals remain installation-wide; immutable per-session egress policy
+is tracked in [#59](https://github.com/montcao/saint/issues/59).
+
+## Strict per-session requests
+
+The Go CLI accepts caller-enforced constraints without changing installation
+preferences:
+
+```sh
+saint new -require-auth subscription -clean -preflight ./project
+saint new -require-auth subscription -clean ./project
+saint new -require-auth key -skills= ./project
+saint inspect SESSION
+```
+
+`-require-auth subscription` refuses unavailable, expired, near-expiry or
+inconsistent credentials before creating the microVM; it never falls back to
+API-key billing. `-require-auth key` requires the runtime's provider key. Codex
+supports key mode only. A constrained request's `-credential` selector may be
+`api-key`, `claude-code` (the host's existing login), or `subscription` (the
+installation's approved subscription slot); omitted means the installed
+selection. Arbitrary host credential locators are not accepted in constrained
+requests. Changing a global default does not change a retained session's mode
+or subscription source on renewal.
+
+**Custody differs:** key mode keeps the upstream key in the host proxy;
+subscription mode copies a real token into the guest. The latter is not an
+equivalent secret-isolation boundary.
+
+`-clean` excludes inherited host Claude configuration, git identity and default
+skills. `-skills=` explicitly selects no skills; omission inherits defaults
+unless clean. `-skills=review,build` selects those configured, reviewed skills,
+including with clean mode. Explicit selection also excludes the separate
+inherited Claude skills tree. Named skills still obey `skills_root` and mount
+restrictions. Sharing other Claude configuration uses the existing filtered
+snapshot only when the installation has enabled it and clean is absent.
+No MCP credentials, SSH-agent forwarding or additional provider authority are
+introduced. Project files inside explicitly mounted repositories remain
+visible, including any project-local agent configuration: clean controls host
+imports, not the contents of the project.
+
+Supplying any of these constraints freezes the resolved configuration choices
+and retains private skill snapshots. Attach and renewal refuse missing or
+modified snapshots, revoked sharing, changed shared git identity, invalid
+policy records, unavailable required keys and incompatible proxy versions.
+Known expired or near-expiry guest tokens require renewal before attach.
+Source skill edits do not mutate a retained snapshot; create a new session to
+review and adopt those edits. Renewal preserves the retained choices, and is
+refused while a pane owns the session. Stop and detach before renewing. Existing
+sessions without a saved policy keep their legacy configuration behavior.
+Saint state must not overlap a project mount; constrained sessions also refuse
+older recorded mounts that expose that state.
+
+Skill validation and copying are bounded: at most 128 selected names, 2 MiB per
+file, 32 MiB and 8,192 entries across selected skill trees, and 64 directory
+levels. Symlinks and special files are refused. Shared Claude configuration
+continues to apply its allowlist and size limits.
+
+`-preflight` emits credential metadata JSON and does not create a VM. It is a
+point-in-time credential check, not authorization of mounts or a reservation;
+creation checks again. `inspect` reports the saved session metadata. Both
+allowlist `mode`, `custody`, `expires_at`, `constrained`, `host_config` and
+`forwarding`; neither emits tokens, source locators, account identifiers or host
+paths. Unknown expiration is `null`; legacy host-configuration state is also
+`null`. Forwarding is `none`. A compatible proxy is required before constrained
+launch or renewal; an older running proxy must be updated and restarted after
+its sessions have stopped. These CLI controls do not enable the pending Rust
+controller protocol.
 
 ## Known limits
 

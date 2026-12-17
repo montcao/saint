@@ -59,14 +59,14 @@ func (t *tokenRegistry) Lookup(token string) (string, bool) {
 // would tell the proxy to strip a credential the guest is still sending.
 func (t *tokenRegistry) Auth(sessionID string) string {
 	if sessionID == "" {
-		return store.ProxyAuthKey
+		return ""
 	}
 	modes, _ := t.authSnapshot()
 	if mode, ok := modes[sessionID]; ok {
 		return mode
 	}
-	// Unknown sessions get the mode that injects nothing extra into the guest.
-	return store.ProxyAuthKey
+	// Unknown sessions cannot authorize provider credential use.
+	return ""
 }
 
 // invalidate drops the cached tokens and session records, so a session created
@@ -107,15 +107,24 @@ func (t *tokenRegistry) authSnapshot() (modes, networks map[string]string) {
 
 	sessions, err := t.store.LoadSessions()
 	if err != nil {
-		if t.authCache != nil {
-			return t.authCache, t.netCache
-		}
+		t.authCache, t.netCache = nil, nil
 		return map[string]string{}, map[string]string{}
 	}
 	modes = make(map[string]string, len(sessions))
 	networks = make(map[string]string, len(sessions))
+	seen := make(map[string]bool, len(sessions))
 	for _, session := range sessions {
-		modes[session.ID] = session.ProxyAuthOrDefault()
+		if seen[session.ID] {
+			delete(modes, session.ID)
+			delete(networks, session.ID)
+			continue
+		}
+		seen[session.ID] = true
+		mode, valid := session.ValidAuthMode()
+		if !valid {
+			continue
+		}
+		modes[session.ID] = mode
 		networks[session.ID] = session.Network
 	}
 	t.authCache = modes

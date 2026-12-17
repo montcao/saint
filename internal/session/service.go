@@ -21,6 +21,11 @@ import (
 )
 
 type CreateRequest struct {
+	// RequiredAuth is empty for interactive preference, or key/subscription.
+	RequiredAuth string
+	// Clean excludes inherited host configuration, git identity and skills.
+	// Explicit Skills may still select reviewed named skills.
+	Clean    bool
 	Name     string
 	Repos    []sandbox.Repo
 	Runtime  sandbox.Runtime
@@ -36,18 +41,19 @@ type CreateRequest struct {
 	// SkipPermissions runs the agent without its approval prompts.
 	SkipPermissions bool
 
-	// Skills names which configured skills to mount for this session. Empty
-	// means cfg.DefaultSkillsOrEmpty(), not "none" - a request has to name an
-	// empty slice explicitly to opt a session out of the defaults, and today
-	// there is no way to do that, matching how DefaultSkills itself works.
+	// Skills: nil inherits defaults (unless Clean); a non-nil empty slice selects none.
 	Skills []string
 }
 
 type Service struct {
-	Store   *store.Store
-	Sandbox sandbox.Sandbox
-	Workdir string
-	Now     func() time.Time
+	// CheckProxyPolicy requires a compatible proxy before constrained launch.
+	CheckProxyPolicy func(context.Context) error
+	// ProviderCredentials resolves the same provider key source as the proxy.
+	ProviderCredentials func(store.Config, sandbox.Runtime) (credential.Source, error)
+	Store               *store.Store
+	Sandbox             sandbox.Sandbox
+	Workdir             string
+	Now                 func() time.Time
 
 	// Credentials resolves a credential spec to a source. Nil means no
 	// subscription is available and every session falls back to key mode
@@ -90,10 +96,10 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 	}
 
 	skillNames := req.Skills
-	if len(skillNames) == 0 {
+	if skillNames == nil && !req.Clean {
 		skillNames = cfg.DefaultSkillsOrEmpty()
 	}
-	skillMounts, err := s.resolveSkills(cfg, skillNames)
+	skillMounts, err := s.resolveSelectedSkills(cfg, skillNames, req.Constrained())
 	if err != nil {
 		return store.Session{}, err
 	}
@@ -104,6 +110,20 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 	}
 	if rt == "" {
 		rt = sandbox.RuntimeClaude
+	}
+
+	if err := req.validate(); err != nil {
+		return store.Session{}, err
+	}
+	auth, err := s.chooseAuth(ctx, cfg, rt, req.Credential, req.RequiredAuth)
+	if err != nil {
+		return store.Session{}, err
+	}
+	shareConfig := cfg.ShareClaudeConfig && !req.Clean
+	if req.Constrained() {
+		if err := s.validateStateIsolation(repos); err != nil {
+			return store.Session{}, err
+		}
 	}
 
 	var image claudeimage.Selection
@@ -206,7 +226,6 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 		_ = os.RemoveAll(filepath.Join(s.Store.Paths().GuestConfigDir, session.ID))
 	}
 
-	auth := s.resolveAuth(ctx, cfg, session.Runtime, req.Credential)
 	if auth.Warning != "" && s.Logf != nil {
 		s.Logf("session %s: %s", session.ID, auth.Warning)
 	}
@@ -223,8 +242,8 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 
 	var guestConfig string
 	var gitName, gitEmail string
-	if cfg.ShareClaudeConfig && session.Runtime == sandbox.RuntimeClaude {
-		snap, err := s.snapshotClaudeConfig(session.ID)
+	if shareConfig && session.Runtime == sandbox.RuntimeClaude {
+		snap, err := s.snapshotSelectedClaudeConfig(session.ID, req.Skills == nil)
 		if err != nil {
 			discard()
 			return store.Session{}, fmt.Errorf("copy claude configuration: %w", err)
@@ -234,8 +253,34 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 			s.Logf("session %s: not copied into the guest: %s", session.ID, strings.Join(snap.Skipped, ", "))
 		}
 	}
-	if cfg.ShareClaudeConfig {
+	if shareConfig {
 		gitName, gitEmail = s.gitIdentity()
+	}
+
+	if req.Constrained() {
+		session.Policy = &store.SessionPolicy{Version: 1, AuthMode: auth.Mode, Clean: req.Clean, ShareConfig: shareConfig, Forwarding: "none"}
+		if session.Credential == "" && auth.Mode == sandbox.AuthSubscription {
+			session.Credential = "keychain:claude-subscription"
+		}
+		if shareConfig {
+			session.Policy.IdentityHash = identityHash(gitName, gitEmail)
+			session.Policy.GitName, session.Policy.GitEmail = gitName, gitEmail
+			if guestConfig != "" {
+				session.Policy.ConfigHash, err = strictTree(guestConfig, &treeBudget{bytes: guestConfigMaxTotal})
+				if err != nil {
+					discard()
+					return store.Session{}, errors.New("cannot validate configuration snapshot")
+				}
+			}
+		}
+		skillMounts, err = s.snapshotSkills(session.ID, skillMounts)
+		if err != nil {
+			discard()
+			return store.Session{}, err
+		}
+		for _, m := range skillMounts {
+			session.SkillHashes[m.Name] = m.Hash
+		}
 	}
 
 	createOpts := sandbox.CreateOptions{
@@ -287,6 +332,14 @@ func (s *Service) sessionProxyURL(ctx context.Context, cfg store.Config, network
 }
 
 func (s *Service) Start(ctx context.Context, id string) error {
+	unlock, err := s.strictMutationLock(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := s.ValidateLaunch(ctx, id); err != nil {
+		return err
+	}
 	// A ready signal left by the last run would let the restarted guest start
 	// its agent before the proxy listens again.
 	_ = os.Remove(filepath.Join(s.Store.Paths().SessionsDir, id, sandbox.ProxyReadyFile))
@@ -301,7 +354,18 @@ func (s *Service) Stop(ctx context.Context, id string) error {
 }
 
 func (s *Service) Delete(ctx context.Context, id string) error {
-	_ = s.Sandbox.Remove(ctx, containerName(id))
+	unlock, err := s.strictMutationLock(id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	row, err := s.Find(id)
+	if err != nil {
+		return err
+	}
+	if removeErr := s.Sandbox.Remove(ctx, containerName(id)); removeErr != nil && row.Policy != nil {
+		return removeErr
+	}
 
 	removed, err := s.Store.RemoveSession(id)
 	if err != nil {
@@ -335,10 +399,16 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 }
 
 func (s *Service) AttachCmd(id string) (*exec.Cmd, error) {
+	if err := s.ValidateLaunch(context.Background(), id); err != nil {
+		return nil, err
+	}
 	return s.Sandbox.AttachCmd(containerName(id), s.attachOptions(id))
 }
 
 func (s *Service) DirectAttachCmd(ctx context.Context, id string) (*exec.Cmd, error) {
+	if err := s.ValidateLaunch(ctx, id); err != nil {
+		return nil, err
+	}
 	if !store.ValidSessionID(id) {
 		return nil, fmt.Errorf("invalid session ID %q", id)
 	}

@@ -98,8 +98,18 @@ func (s *Service) resolveAuth(ctx context.Context, cfg store.Config, rt sandbox.
 // when it is usable, or a key-mode choice saying why not.
 func (s *Service) trySubscription(ctx context.Context, spec string, warn func(string, ...any) authChoice) authChoice {
 	source, err := s.Credentials(spec)
-	if err != nil {
+	if err != nil || source == nil {
 		return warn("credential %q is unusable (%v); this session will bill API rates", spec, err)
+	}
+
+	if snapshot, ok := source.(interface {
+		Snapshot(context.Context) (string, time.Time, error)
+	}); ok {
+		token, expiry, err := snapshot.Snapshot(ctx)
+		if err != nil || strings.TrimSpace(token) == "" || (!expiry.IsZero() && expiry.Sub(s.now()) < MinCredentialLife) {
+			return warn("subscription credential is unavailable or near expiry; this session will bill API rates")
+		}
+		return authChoice{Mode: sandbox.AuthSubscription, Token: token, Source: spec, ExpiresAt: expiry}
 	}
 
 	// A credential with minutes left would start the session and then strand it
@@ -193,6 +203,17 @@ func (s *Service) RenewCredential(ctx context.Context, id string) (store.Session
 		return store.Session{}, fmt.Errorf("session %q not found", id)
 	}
 	session := sessions[idx]
+	if session.Policy != nil {
+		unlock, err := s.lockPolicySession(id)
+		if err != nil {
+			return store.Session{}, err
+		}
+		defer unlock()
+		session, err = s.Find(id)
+		if err != nil {
+			return store.Session{}, err
+		}
+	}
 
 	cfg, err := s.Store.EnsureConfig()
 	if err != nil {
@@ -202,7 +223,23 @@ func (s *Service) RenewCredential(ctx context.Context, id string) (store.Session
 	// Resolve before removing anything. A credential that cannot be read is a
 	// reason to leave the session exactly as it was, not to replace a working
 	// container with a broken one.
-	auth := s.resolveAuth(ctx, cfg, session.Runtime, session.Credential)
+	if err := s.validatePolicy(session, cfg); err != nil {
+		return store.Session{}, err
+	}
+	required := ""
+	if session.Policy != nil {
+		required = session.Policy.AuthMode
+		if s.CheckProxyPolicy == nil {
+			return store.Session{}, errors.New("strict session requires a compatible proxy")
+		}
+		if err := s.CheckProxyPolicy(ctx); err != nil {
+			return store.Session{}, err
+		}
+	}
+	auth, err := s.chooseAuth(ctx, cfg, session.Runtime, session.Credential, required)
+	if err != nil {
+		return store.Session{}, err
+	}
 
 	// Renewing must not quietly change which account pays.
 	//
@@ -236,7 +273,11 @@ func (s *Service) RenewCredential(ctx context.Context, id string) (store.Session
 	// same reason: the session is left exactly as it was, which can still be
 	// undone.
 	var skillMounts []sandbox.SkillMount
-	if len(session.SkillHashes) > 0 {
+	if session.Policy != nil {
+		for name, hash := range session.SkillHashes {
+			skillMounts = append(skillMounts, sandbox.SkillMount{Name: name, Hash: hash, Path: s.skillSnapshot(session.ID, name)})
+		}
+	} else if len(session.SkillHashes) > 0 {
 		names := make([]string, 0, len(session.SkillHashes))
 		for name := range session.SkillHashes {
 			names = append(names, name)
@@ -311,7 +352,14 @@ func (s *Service) RenewCredential(ctx context.Context, id string) (store.Session
 	// The snapshot the session was created with, never a fresh copy (see
 	// guestconfig.go), and only while sharing is still on: turning it off
 	// takes effect at the next renew too.
-	if cfg.ShareClaudeConfig {
+	if session.Policy != nil {
+		if session.Policy.ShareConfig {
+			if session.Runtime == sandbox.RuntimeClaude {
+				createOpts.ClaudeConfigDir = s.guestConfigDir(session.ID)
+			}
+			createOpts.GitName, createOpts.GitEmail = session.Policy.GitName, session.Policy.GitEmail
+		}
+	} else if cfg.ShareClaudeConfig {
 		createOpts.ClaudeConfigDir = s.existingGuestConfig(session.ID)
 		createOpts.GitName, createOpts.GitEmail = s.gitIdentity()
 	}

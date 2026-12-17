@@ -153,11 +153,15 @@ func (s *Service) normalizeRepoPath(raw string) (string, error) {
 	if resolved == string(filepath.Separator) {
 		return "", errors.New("repo path cannot be /")
 	}
-	if samePath(resolved, home) {
+	if excludedMount(resolved, home, false, false) {
 		return "", errors.New("repo path cannot be your home directory")
 	}
-	if underPath(resolved, s.Store.Paths().Root) {
-		return "", errors.New("repo path cannot be inside ~/.saint")
+	overlap, err := directoryOverlap(resolved, s.Store.Paths().Root)
+	if err != nil {
+		return "", errors.New("cannot establish Saint state isolation")
+	}
+	if overlap {
+		return "", errors.New("repo path cannot overlap Saint state")
 	}
 
 	// Credential and tool-state directories are never work, and a guest that can
@@ -165,13 +169,13 @@ func (s *Service) normalizeRepoPath(raw string) (string, error) {
 	// roots so the message says which of the two problems it is.
 	for _, name := range blockedHomeDirs {
 		sensitive := filepath.Join(home, name)
-		if samePath(resolved, sensitive) || underPath(resolved, sensitive) {
+		if excludedMount(resolved, sensitive, true, true) {
 			return "", fmt.Errorf("repo path %q holds credentials or tool state and cannot be mounted into a session", resolved)
 		}
 	}
 
 	for _, blocked := range blockedSystemRoots {
-		if samePath(resolved, blocked) || underPath(resolved, blocked) {
+		if excludedMount(resolved, blocked, true, true) {
 			return "", fmt.Errorf("repo path %q is a system directory and cannot be mounted into a session", resolved)
 		}
 	}
@@ -183,16 +187,4 @@ func (s *Service) normalizeRepoPath(raw string) (string, error) {
 	}
 
 	return resolved, nil
-}
-
-func samePath(a, b string) bool {
-	return filepath.Clean(a) == filepath.Clean(b)
-}
-
-func underPath(path, root string) bool {
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

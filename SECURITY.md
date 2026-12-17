@@ -114,11 +114,14 @@ Selected writable mounts remain exposed to the guest. Host processes that
 later execute guest-modified files are outside the VM boundary. Config sharing
 is an explicit opt-in with an allowlisted snapshot; it is not permission to
 forward MCP credentials, SSH-agent authority or arbitrary host secrets.
-Per-session strict configuration and immutable egress policy remain planned
-in [#61](https://github.com/montcao/saint/issues/61) and
-[#59](https://github.com/montcao/saint/issues/59); current saved host approvals
-apply globally. Least privilege is a design requirement, not a claim that
-these pending controls already exist.
+The Go CLI supports [strict per-session credential and configuration
+constraints](docs/guide/configuration.md#strict-per-session-requests), including
+explicit empty skill selection and private retained snapshots. These control
+host imports; project-local configuration in approved mounts remains visible.
+They do not grant arbitrary host credential-source selection. Immutable egress
+policy remains planned in [#59](https://github.com/montcao/saint/issues/59);
+current saved host approvals apply globally. These controls do not enable
+Rust lifecycle ownership or prove absence of runtime races.
 
 ## How the code is checked
 
