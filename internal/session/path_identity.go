@@ -11,40 +11,16 @@ import (
 // Compare each endpoint against the other's ancestors, not all ancestors
 // against each other (disjoint directories share a filesystem root).
 func directoryOverlap(a, b string) (bool, error) {
-	return directoryOverlapWithStat(a, b, os.Stat)
+	return directoryOverlapWithStat(a, b, os.Lstat)
 }
 
 func directoryOverlapWithStat(a, b string, stat func(string) (os.FileInfo, error)) (bool, error) {
-	chain := func(path string) ([]os.FileInfo, error) {
-		if !filepath.IsAbs(path) {
-			return nil, errors.New("directory path must be absolute")
-		}
-		path, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return nil, err
-		}
-		var infos []os.FileInfo
-		for {
-			info, err := stat(path)
-			if err != nil {
-				return nil, err
-			}
-			if !info.IsDir() {
-				return nil, errors.New("path ancestor is not a directory")
-			}
-			infos = append(infos, info)
-			parent := filepath.Dir(path)
-			if parent == path {
-				return infos, nil
-			}
-			path = parent
-		}
-	}
-	left, err := chain(a)
+
+	left, err := directoryChain(a, stat)
 	if err != nil {
 		return false, err
 	}
-	right, err := chain(b)
+	right, err := directoryChain(b, stat)
 	if err != nil {
 		return false, err
 	}
@@ -59,4 +35,30 @@ func directoryOverlapWithStat(a, b string, stat func(string) (os.FileInfo, error
 		}
 	}
 	return false, nil
+}
+
+func directoryChain(path string, stat func(string) (os.FileInfo, error)) ([]os.FileInfo, error) {
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("directory path must be absolute")
+	}
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return nil, err
+	}
+	var infos []os.FileInfo
+	for {
+		info, err := stat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, errors.New("path ancestor is not a directory")
+		}
+		infos = append(infos, info)
+		parent := filepath.Dir(path)
+		if parent == path {
+			return infos, nil
+		}
+		path = parent
+	}
 }
