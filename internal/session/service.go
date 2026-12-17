@@ -21,6 +21,8 @@ import (
 )
 
 type CreateRequest struct {
+	EgressPolicy *store.EgressPolicy
+
 	Name     string
 	Repos    []sandbox.Repo
 	Runtime  sandbox.Runtime
@@ -44,6 +46,8 @@ type CreateRequest struct {
 }
 
 type Service struct {
+	RequireSessionPolicy func(context.Context) error
+
 	Store   *store.Store
 	Sandbox sandbox.Sandbox
 	Workdir string
@@ -79,6 +83,10 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 		return store.Session{}, errors.New("service is not configured")
 	}
 
+	networkPolicy, err := req.EgressPolicy.Snapshot()
+	if err != nil {
+		return store.Session{}, err
+	}
 	cfg, err := s.Store.EnsureConfig()
 	if err != nil {
 		return store.Session{}, err
@@ -87,6 +95,18 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 	repos, err := s.normalizeRepos(req.Repos)
 	if err != nil {
 		return store.Session{}, err
+	}
+
+	if networkPolicy != nil {
+		if err := s.validateEgressStateIsolation(repos); err != nil {
+			return store.Session{}, err
+		}
+		if s.RequireSessionPolicy == nil {
+			return store.Session{}, errors.New("session policy requires a compatible proxy")
+		}
+		if err := s.RequireSessionPolicy(ctx); err != nil {
+			return store.Session{}, err
+		}
 	}
 
 	skillNames := req.Skills
@@ -156,6 +176,7 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (store.Session,
 	}
 
 	session := store.Session{
+		EgressPolicy:         networkPolicy,
 		ID:                   id,
 		AgentVersion:         image.Version,
 		ImageDigest:          image.Digest,
@@ -287,6 +308,9 @@ func (s *Service) sessionProxyURL(ctx context.Context, cfg store.Config, network
 }
 
 func (s *Service) Start(ctx context.Context, id string) error {
+	if err := s.validateEgressPolicy(ctx, id); err != nil {
+		return err
+	}
 	// A ready signal left by the last run would let the restarted guest start
 	// its agent before the proxy listens again.
 	_ = os.Remove(filepath.Join(s.Store.Paths().SessionsDir, id, sandbox.ProxyReadyFile))
@@ -335,10 +359,16 @@ func (s *Service) Delete(ctx context.Context, id string) error {
 }
 
 func (s *Service) AttachCmd(id string) (*exec.Cmd, error) {
+	if err := s.validateEgressPolicy(context.Background(), id); err != nil {
+		return nil, err
+	}
 	return s.Sandbox.AttachCmd(containerName(id), s.attachOptions(id))
 }
 
 func (s *Service) DirectAttachCmd(ctx context.Context, id string) (*exec.Cmd, error) {
+	if err := s.validateEgressPolicy(ctx, id); err != nil {
+		return nil, err
+	}
 	if !store.ValidSessionID(id) {
 		return nil, fmt.Errorf("invalid session ID %q", id)
 	}
@@ -416,4 +446,24 @@ func newSessionID() (string, error) {
 		return "", fmt.Errorf("generate session id: %w", err)
 	}
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw[:])), nil
+}
+
+func (s *Service) validateEgressPolicy(ctx context.Context, id string) error {
+	row, err := s.Find(id)
+	if err != nil {
+		return err
+	}
+	if row.EgressPolicy == nil {
+		return nil
+	}
+	if err := s.validateEgressStateIsolation(row.Repos); err != nil {
+		return err
+	}
+	if err := row.EgressPolicy.Validate(); err != nil {
+		return err
+	}
+	if row.Network == "" || s.RequireSessionPolicy == nil {
+		return errors.New("session policy requires isolated network and compatible proxy")
+	}
+	return s.RequireSessionPolicy(ctx)
 }

@@ -529,3 +529,23 @@ snapshot. Proxy restart preserves persisted event identities.
 This interface currently reports proxy observations only. Lifecycle events,
 live subscriptions and native reconnect qualification remain outstanding;
 network events do not establish agent progress, completion or confirmed stop.
+
+## Explicit session network policies
+
+Use [session network policy](session-network-policy.md) for immutable
+creation-time destination rules and bounded herdr or external approvals.
+Explicit policies replace broader installation host allows for that session;
+legacy sessions retain the behavior described above. Provider API access and
+credential mode remain separate boundaries.
+
+### Immutable session egress policy
+
+`saint new -egress-policy policy.json` snapshots a bounded, versioned policy
+that replaces installation and shipped destination rules. It applies to
+forward traffic and provider API routes before credential access. Deny-only
+policies need no approval provider; explicit ask policies select `herdr` or a
+host-side `external` provider. Deny rules take priority and grants remain scoped.
+See [session network policy](session-network-policy.md) for the existing JSON
+format, convenience flags, precedence, immutable records, capability version 2
+and bounded approval protocol. Older runtime downgrades are unsupported;
+existing shared daemons are never automatically restarted.

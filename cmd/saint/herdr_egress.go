@@ -170,7 +170,7 @@ func renderEgressQuestion(out io.Writer, q controlQuestion) {
 	}
 	lines = append(lines,
 		"",
-		"  [a] Allow always   saves "+host+" for every session",
+		approvalChoice(q, host),
 		"  [d] Deny           refuses this request only",
 		"",
 	)
@@ -182,4 +182,11 @@ func renderEgressQuestion(out io.Writer, q controlQuestion) {
 // host) or a config file (the session name), so it cannot drive the terminal.
 func printable(value string) string {
 	return journalText(value)
+}
+
+func approvalChoice(q controlQuestion, host string) string {
+	if q.PolicyID != "" {
+		return "  [a] Allow once   only this session's current request group"
+	}
+	return "  [a] Allow always   saves " + host + " for every session"
 }

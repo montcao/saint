@@ -85,9 +85,11 @@ type journalUsage struct {
 // to read. There is deliberately no field for a body, a header set, or a
 // credential of any kind.
 type journalRecord struct {
-	EventID string    `json:"event_id,omitempty"`
-	Time    time.Time `json:"ts"`
-	Kind    string    `json:"kind"`
+	PolicyIdentity string    `json:"policy_identity,omitempty"`
+	PolicyScope    string    `json:"policy_scope,omitempty"`
+	EventID        string    `json:"event_id,omitempty"`
+	Time           time.Time `json:"ts"`
+	Kind           string    `json:"kind"`
 
 	// SessionID attributes the request. Empty means the caller presented no
 	// token saint recognises - which is worth seeing, because it is something
@@ -382,6 +384,8 @@ func (r journalRecord) sanitized() journalRecord {
 	r.Model = journalText(r.Model)
 	r.Decision = journalText(r.Decision)
 	r.Reason = journalText(r.Reason)
+	r.PolicyIdentity = journalText(r.PolicyIdentity)
+	r.PolicyScope = journalText(r.PolicyScope)
 	return r
 }
 
@@ -389,12 +393,14 @@ func (r journalRecord) sanitized() journalRecord {
 // The host comes from the guest, so it is sanitised like a path.
 func egressRecord(ev proxy.DecisionEvent, at time.Time) journalRecord {
 	return journalRecord{
-		Time:      at,
-		Kind:      journalKindEgress,
-		SessionID: ev.SessionID,
-		Path:      ev.Host,
-		Decision:  ev.Decision.String(),
-		Reason:    ev.Reason,
+		Time:           at,
+		Kind:           journalKindEgress,
+		SessionID:      ev.SessionID,
+		Path:           ev.Host,
+		Decision:       ev.Decision.String(),
+		Reason:         ev.Reason,
+		PolicyIdentity: ev.PolicyIdentity,
+		PolicyScope:    ev.PolicyScope,
 	}
 }
 

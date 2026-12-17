@@ -193,6 +193,9 @@ func (s *Service) RenewCredential(ctx context.Context, id string) (store.Session
 		return store.Session{}, fmt.Errorf("session %q not found", id)
 	}
 	session := sessions[idx]
+	if err := s.validateEgressPolicy(ctx, id); err != nil {
+		return store.Session{}, err
+	}
 
 	cfg, err := s.Store.EnsureConfig()
 	if err != nil {

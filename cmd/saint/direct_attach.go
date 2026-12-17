@@ -24,6 +24,14 @@ func printDirectLifetime(out io.Writer) {
 }
 
 func attachDirect(ctx context.Context, deps sessionDeps, session store.Session, in *prompter, out io.Writer) error {
+	if session.EgressPolicy != nil {
+		if deps.svc.RequireSessionPolicy == nil {
+			return fmt.Errorf("session policy capability unavailable")
+		}
+		if err := deps.svc.RequireSessionPolicy(ctx); err != nil {
+			return err
+		}
+	}
 	lock, err := lockDirectSession(deps.svc.Store, session.ID)
 	if err != nil {
 		return err

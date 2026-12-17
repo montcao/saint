@@ -115,6 +115,12 @@ func run(ctx context.Context, args []string) error {
 		HostClaudeDir: os.Getenv("CLAUDE_CONFIG_DIR"),
 		GitIdentity:   hostGitIdentity,
 	}
+	svc.RequireSessionPolicy = func(ctx context.Context) error {
+		if err := newProxyStarter(st).ensure(ctx); err != nil {
+			return err
+		}
+		return requireSessionPolicy(ctx, st.Paths().ControlSocket)
+	}
 	svc.Credentials = func(spec string) (credential.Source, error) {
 		return sessionCredential(st, kc, spec)
 	}
@@ -154,6 +160,10 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	switch args[0] {
+	case "approvals":
+		return runApprovals(ctx, st, args[1:])
+	case "network-policy":
+		return runEgressPolicy(st, args[1:])
 	case "ls":
 		return runList(ctx, loader)
 	case "doctor":
@@ -210,6 +220,9 @@ action; see README.md.
 
 Usage:
   saint new [-rt claude|codex] [-name N] [-ask] <repo>...   create a session and attach
+  saint new -network-mode deny|ask [-network-provider none|herdr|external] [-network-hosts HOST,...] <repo>...
+  saint network-policy SESSION_ID
+  saint approvals SESSION_ID    host-only approval JSON-lines
   saint attach <session>     attach to a session
   saint ls                   list sessions and files to review
   saint stop <session>       stop a session's microVM
@@ -391,6 +404,7 @@ func runKeychain(ctx context.Context, kc *keychain.Keychain, args []string) erro
 
 func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
+	egressFile := fs.String("egress-policy", "", "immutable policy JSON; replaces global and shipped rules")
 	runtimeFlag := fs.String("rt", "", "runtime: claude or codex")
 	nameFlag := fs.String("name", "", "session name")
 	promptFlag := fs.String("p", "", "initial prompt")
@@ -400,6 +414,9 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 	// agent that stops to ask before every edit inside its own sandbox is
 	// mostly friction. -ask puts you back in the loop.
 	askFlag := fs.Bool("ask", false, "make the agent ask before each action")
+	networkMode := fs.String("network-mode", "", "explicit session network mode: deny or ask")
+	networkProvider := fs.String("network-provider", "none", "approval provider: none, herdr or external")
+	networkHosts := fs.String("network-hosts", "", "comma-separated host rules allowed only for this session")
 	credentialFlag := fs.String("credential", "", "credential: claude-code, claude_subscription or api-key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -420,7 +437,28 @@ func runNew(ctx context.Context, deps sessionDeps, args []string) error {
 		repos = append(repos, sandbox.Repo{Path: path})
 	}
 
+	networkPolicy, err := readEgressPolicy(*egressFile)
+	if err != nil {
+		return err
+	}
+	if *egressFile != "" && (*networkMode != "" || *networkHosts != "" || *networkProvider != "none") {
+		return errors.New("choose a policy file or network flags, not both")
+	}
+	if *networkMode != "" {
+		var hosts []string
+		if *networkHosts != "" {
+			hosts = strings.Split(*networkHosts, ",")
+		}
+		var err error
+		networkPolicy, err = store.NewEgressPolicy(*networkMode, *networkProvider, hosts)
+		if err != nil {
+			return err
+		}
+	} else if *networkHosts != "" || *networkProvider != "none" {
+		return errors.New("network flags require an explicit network mode")
+	}
 	return startAndAttach(ctx, deps, newPrompter(os.Stdin), os.Stdout, session.CreateRequest{
+		EgressPolicy:    networkPolicy,
 		Name:            *nameFlag,
 		Repos:           repos,
 		Runtime:         runtime,

@@ -290,6 +290,19 @@ func currentHerdrPane() *store.HerdrPane {
 
 // startAndAttach creates a session behind the proxy and attaches to it.
 func startAndAttach(ctx context.Context, deps sessionDeps, in *prompter, out io.Writer, req session.CreateRequest) error {
+	if req.EgressPolicy != nil {
+		if err := req.EgressPolicy.Validate(); err != nil {
+			return err
+		}
+		if deps.svc.RequireSessionPolicy == nil {
+			return errors.New("session policy requires a compatible proxy")
+		}
+		if err := deps.svc.RequireSessionPolicy(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "Network policy %s: %s, provider %s. Applies only to this session; installation host allows are ignored. Provider API destinations are included; denied requests never access credentials.\n", req.EgressPolicy.Identity, req.EgressPolicy.Unknown, req.EgressPolicy.Provider)
+	}
+
 	if _, err := ensureService(ctx, deps, in, out); err != nil {
 		return err
 	}
