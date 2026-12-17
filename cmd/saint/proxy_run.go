@@ -156,19 +156,21 @@ func newProxyRuntime(st *store.Store, kc *keychain.Keychain, containerPath strin
 // the 169.254.169.254 metadata address.
 func sessionForward(prompter *egressPrompter, policy *livePolicy, jr *journal) *proxy.ForwardConfig {
 	return &proxy.ForwardConfig{
+		Enforce: true,
 		SessionPolicy: func(id string) (*store.EgressPolicy, error) {
-			rows, err := policy.store.LoadSessions()
-			if err != nil {
-				return nil, err
+			row, ok := prompter.session(id)
+			if !ok {
+				return nil, fmt.Errorf("session policy unavailable")
 			}
-			for _, row := range rows {
-				if row.ID == id {
-					return row.EgressPolicy, nil
-				}
+			if row.EgressPolicy != nil && row.Network == "" {
+				return nil, fmt.Errorf("scoped session lacks isolated network")
 			}
-			return nil, fmt.Errorf("session policy unavailable")
+			return row.EgressPolicy, nil
 		},
-		Enforce:    true,
+		AskScoped: func(ctx context.Context, id, host string) (proxy.Decision, string) {
+			_, decision, reason := prompter.sessionPolicy(ctx, id, host)
+			return decision, reason
+		},
 		Ask:        prompter.Ask,
 		LivePolicy: policy.get,
 		OnDecision: func(ev proxy.DecisionEvent) {
@@ -326,6 +328,7 @@ func runProxy(ctx context.Context, st *store.Store, kc *keychain.Keychain, conta
 		listeners: rt.Listeners.addrs,
 		listen:    rt.ListenSession,
 		egress:    rt.Prompter.servePrompt,
+		external:  rt.Prompter.serveExternal,
 		summary:   rt.Summary.refresh,
 	}, rt.Prompter.logf)
 	fmt.Println("control socket", st.Paths().ControlSocket)

@@ -231,7 +231,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if p.forward != nil {
-		if allowed, explicit := p.forward.allowsSession(sessionID, upstream.Hostname()); explicit && !allowed {
+		if allowed, explicit := p.forward.allowsSession(r.Context(), sessionID, upstream.Hostname()); explicit && !allowed {
 			http.Error(w, "session egress policy denied", http.StatusForbidden)
 			return
 		}

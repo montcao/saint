@@ -530,29 +530,22 @@ This interface currently reports proxy observations only. Lifecycle events,
 live subscriptions and native reconnect qualification remain outstanding;
 network events do not establish agent progress, completion or confirmed stop.
 
+## Explicit session network policies
+
+Use [session network policy](session-network-policy.md) for immutable
+creation-time destination rules and bounded herdr or external approvals.
+Explicit policies replace broader installation host allows for that session;
+legacy sessions retain the behavior described above. Provider API access and
+credential mode remain separate boundaries.
+
 ### Immutable session egress policy
 
-`saint new -egress-policy policy.json` snapshots a versioned policy for that
-session. This replaces both saved installation rules and the shipped host
-allowlist; changing global rules cannot widen this session. The file must be a
-regular file, not a symlink, at most 64 KiB, containing one JSON object:
-
-```json
-{"version":1,"allow":["github.com"],"deny":[],"unknown":"deny"}
-```
-
-Deny rules take precedence; an empty allow list denies every destination.
-Rules accept hostnames and IPv4 addresses, optionally `*.example.com` to match
-the domain and its subdomains. Ports, URLs and IPv6 literals are not accepted.
-The canonical snapshot and SHA-256 identity are persisted with the session;
-egress journal decisions include the identity and `session` policy scope.
-Missing sessions or invalid snapshots fail closed. No approval provider is
-needed. `unknown: "ask"` is currently rejected for explicit session policies;
-non-pane approval handling remains pending. Sessions without an explicit policy
-retain installation rules and the existing herdr approval behavior.
-
-Scoped sessions require a proxy advertising session-policy version 1 before
-creation and start. An already-running older proxy is rejected; saint does not
-restart that shared daemon automatically. Stop it explicitly before retrying.
-The same policy gates provider API routes before any credential lookup as well
-as forward-proxy destinations.
+`saint new -egress-policy policy.json` snapshots a bounded, versioned policy
+that replaces installation and shipped destination rules. It applies to
+forward traffic and provider API routes before credential access. Deny-only
+policies need no approval provider; explicit ask policies select `herdr` or a
+host-side `external` provider. Deny rules take priority and grants remain scoped.
+See [session network policy](session-network-policy.md) for the existing JSON
+format, convenience flags, precedence, immutable records, capability version 2
+and bounded approval protocol. Older runtime downgrades are unsupported;
+existing shared daemons are never automatically restarted.

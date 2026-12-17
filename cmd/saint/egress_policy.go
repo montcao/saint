@@ -53,8 +53,5 @@ func decodeEgressPolicy(r io.Reader) (*store.EgressPolicy, error) {
 	if err != nil {
 		return nil, err
 	}
-	if snapshot.Unknown != "deny" {
-		return nil, fmt.Errorf("session egress ask is not supported yet")
-	}
 	return snapshot, nil
 }

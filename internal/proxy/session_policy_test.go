@@ -66,10 +66,7 @@ func TestSessionPolicyIsolationAndPrecedence(t *testing.T) {
 }
 
 func TestSessionPolicyUnsupportedAskFailsClosed(t *testing.T) {
-	p, err := (&store.EgressPolicy{Version: 1, Allow: []string{"github.com"}, Unknown: "ask"}).Snapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
+	p := &store.EgressPolicy{Version: 1, Allow: []string{"github.com"}, Unknown: "ask"}
 	var event DecisionEvent
 	f := &forwarder{cfg: ForwardConfig{SessionPolicy: func(string) (*store.EgressPolicy, error) { return p, nil }, OnDecision: func(e DecisionEvent) { event = e }}}
 	if f.allows(context.Background(), "s", "github.com") {
@@ -82,6 +79,10 @@ func TestSessionPolicyUnsupportedAskFailsClosed(t *testing.T) {
 
 func TestProviderSessionPolicyBeforeCredentials(t *testing.T) {
 	for _, policy := range []*store.EgressPolicy{{Version: 1, Unknown: "deny"}, {Version: 1, Unknown: "deny", Allow: []string{"api.anthropic.com"}, Deny: []string{"api.anthropic.com"}}} {
+		policy, err := policy.Snapshot()
+		if err != nil {
+			t.Fatal(err)
+		}
 		upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("transport reached") }))
 		defer upstream.Close()
 		cfg := testConfig(t, upstream, nil)
@@ -98,5 +99,34 @@ func TestProviderSessionPolicyBeforeCredentials(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Fatalf("status %d", w.Code)
 		}
+	}
+}
+
+func TestScopedApprovalCannotOverrideDenyAndHasNoGlobalFallback(t *testing.T) {
+	policy, err := (&store.EgressPolicy{Version: 1, Unknown: "ask", Provider: "external", Allow: []string{"allowed.example"}, Deny: []string{"blocked.example"}}).Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	var event DecisionEvent
+	f := &forwarder{cfg: ForwardConfig{SessionPolicy: func(string) (*store.EgressPolicy, error) { return policy, nil }, AskScoped: func(context.Context, string, string) (Decision, string) {
+		calls++
+		return DecisionAllow, "session_approval_once"
+	}, Ask: func(context.Context, string, string) Decision { t.Fatal("global fallback"); return DecisionAllow }, OnDecision: func(e DecisionEvent) { event = e }}}
+	if f.allows(t.Context(), "one", "blocked.example") || calls != 0 {
+		t.Fatal("deny prompted or allowed")
+	}
+	if !f.allows(t.Context(), "one", "allowed.example") || calls != 0 {
+		t.Fatal("allow prompted or denied")
+	}
+	if !f.allows(t.Context(), "one", "unknown.example") || calls != 1 {
+		t.Fatal("bound provider not used")
+	}
+	if event.PolicyIdentity != policy.Identity || event.PolicyScope != "session" {
+		t.Fatal("decision identity missing")
+	}
+	f.cfg.AskScoped = nil
+	if f.allows(t.Context(), "one", "unknown.example") {
+		t.Fatal("absent scoped provider allowed")
 	}
 }

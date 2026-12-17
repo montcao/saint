@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -66,7 +68,12 @@ func (s *Store) UpdateSession(id string, fn func(*Session)) error {
 		}
 		for i := range sessions {
 			if sessions[i].ID == id {
+				before, _ := json.Marshal(sessions[i].EgressPolicy)
 				fn(&sessions[i])
+				after, _ := json.Marshal(sessions[i].EgressPolicy)
+				if !bytes.Equal(before, after) {
+					return errors.New("network policy is immutable; create a new session")
+				}
 				return s.SaveSessions(sessions)
 			}
 		}
@@ -156,6 +163,17 @@ func (s *Store) AddSession(session Session) error {
 	return s.withLock(func() error {
 		sessions, err := s.LoadSessions()
 		if err != nil {
+			return err
+		}
+		for _, existing := range sessions {
+			if existing.ID == session.ID {
+				return errors.New("session identity already exists")
+			}
+		}
+		if err := s.rejectRetainedPolicyIdentity(session.ID); err != nil {
+			return err
+		}
+		if err := s.checkEgressPolicyRecord(session, true); err != nil {
 			return err
 		}
 		return s.SaveSessions(append(sessions, session))

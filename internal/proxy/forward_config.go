@@ -2,7 +2,6 @@ package proxy
 
 import (
 	"context"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 type ForwardConfig struct {
 	// SessionPolicy overrides all installation and shipped rules; lookup errors deny.
 	SessionPolicy func(string) (*store.EgressPolicy, error)
+	AskScoped     func(context.Context, string, string) (Decision, string)
 	// AllowAnonymous accepts forward-proxied traffic that carries no session
 	// credential.
 	//
@@ -199,7 +199,7 @@ func (p *Proxy) forwardSettings() ForwardSettings {
 // through here, because a policy that applied to one and not the other would be
 // a policy with a documented way around it.
 func (f *forwarder) allows(ctx context.Context, sessionID, host string) bool {
-	if allowed, explicit := f.allowsSession(sessionID, host); explicit {
+	if allowed, explicit := f.allowsSession(ctx, sessionID, host); explicit {
 		return allowed
 	}
 	policy := f.cfg.Policy
@@ -237,24 +237,26 @@ func DefaultAllowedHosts() []string {
 	return slices.Clone(defaultAllowedHosts)
 }
 
-func (f *forwarder) allowsSession(sessionID, host string) (bool, bool) {
+func (f *forwarder) allowsSession(ctx context.Context, sessionID, host string) (bool, bool) {
 	if f.cfg.SessionPolicy != nil {
 		scoped, err := f.cfg.SessionPolicy(sessionID)
 		if err == nil && scoped != nil {
-			scoped, err = scoped.Snapshot()
-			if err == nil && scoped.Unknown != "deny" {
-				err = fmt.Errorf("unsupported session policy unknown mode")
-			}
+			err = scoped.Validate()
 		}
 		if err != nil || scoped != nil {
 			decision, reason, identity := DecisionDeny, "session-policy-unavailable", ""
 			if err == nil {
 				identity = scoped.Identity
 				reason = "session-policy"
-				policy := &HostPolicy{Allow: scoped.Allow, Deny: scoped.Deny}
-				if len(scoped.Allow) > 0 && policy.permits(host) {
+				if scoped.Allows(host) {
 					decision = DecisionAllow
+				} else if !scoped.Denies(host) && scoped.Unknown == "ask" && f.cfg.AskScoped != nil {
+					decision, reason = f.cfg.AskScoped(ctx, sessionID, host)
 				}
+				if ctx.Err() != nil {
+					decision, reason = DecisionDeny, "session-approval-canceled"
+				}
+
 			}
 			if f.cfg.OnDecision != nil {
 				f.cfg.OnDecision(DecisionEvent{SessionID: sessionID, Host: host, Decision: decision, Reason: reason, PolicyIdentity: identity, PolicyScope: "session"})

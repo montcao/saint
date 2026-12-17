@@ -28,10 +28,11 @@ import (
 // JSON object per line in each direction.
 
 const (
-	controlOpSummary = "summary"
-	controlOpPing    = "ping"
-	controlOpListen  = "listen"
-	controlOpEgress  = "egress"
+	controlOpSummary  = "summary"
+	controlOpPing     = "ping"
+	controlOpListen   = "listen"
+	controlOpEgress   = "egress"
+	controlOpExternal = "approvals-v1"
 
 	// controlTimeout bounds a ping or listen exchange. Listening can wait for a
 	// session's gateway to come up, which takes under a second when measured.
@@ -51,9 +52,12 @@ type controlRequest struct {
 }
 
 type controlResponse struct {
-	SessionPolicyVersion int    `json:"session_policy_version,omitempty"`
-	OK                   bool   `json:"ok"`
-	Error                string `json:"error,omitempty"`
+	SessionPolicyVersion int        `json:"session_policy_version,omitempty"`
+	ProviderExpiresAt    *time.Time `json:"provider_expires_at,omitempty"`
+	Version              int        `json:"version,omitempty"`
+	ScopedPolicy         bool       `json:"scoped_policy,omitempty"`
+	OK                   bool       `json:"ok"`
+	Error                string     `json:"error,omitempty"`
 
 	// ping
 	PID       int      `json:"pid,omitempty"`
@@ -70,6 +74,7 @@ type controlResponse struct {
 
 // controlQuestion is one host a session is waiting on, as the prompt shows it.
 type controlQuestion struct {
+	PolicyID    string    `json:"policy_id,omitempty"`
 	ID          uint64    `json:"id"`
 	SessionID   string    `json:"session_id"`
 	SessionName string    `json:"session_name"`
@@ -85,6 +90,7 @@ type controlAnswer struct {
 
 // controlHandlers is what the proxy process answers with.
 type controlHandlers struct {
+	external  func(string, *controlConn)
 	summary   func(string)
 	listeners func() []string
 	listen    func(ctx context.Context, sessionID string) (string, error)
@@ -99,7 +105,7 @@ type controlConn struct {
 }
 
 func newControlConn(conn net.Conn) *controlConn {
-	return &controlConn{conn: conn, reader: bufio.NewReader(conn)}
+	return &controlConn{conn: conn, reader: bufio.NewReaderSize(conn, 64<<10)}
 }
 
 func (c *controlConn) send(v any) error {
@@ -113,12 +119,18 @@ func (c *controlConn) send(v any) error {
 	return err
 }
 
-func (c *controlConn) receive(v any) error {
-	line, err := c.reader.ReadBytes('\n')
+func (c *controlConn) receive(v any) error { return readControlJSON(c.reader, v) }
+
+func readControlJSON(reader *bufio.Reader, v any) error {
+	line, err := reader.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
+		return errors.New("control frame exceeds limit")
+	}
 	if err != nil {
-		if len(line) == 0 {
-			return err
+		if errors.Is(err, io.EOF) && len(line) != 0 {
+			return io.ErrUnexpectedEOF
 		}
+		return err
 	}
 	return json.Unmarshal(line, v)
 }
@@ -181,7 +193,7 @@ func handleControl(conn net.Conn, h controlHandlers, logf func(string, ...any)) 
 		h.summary(req.Session)
 		_ = c.send(controlResponse{OK: true})
 	case controlOpPing:
-		resp := controlResponse{OK: true, PID: os.Getpid(), SessionPolicyVersion: 1}
+		resp := controlResponse{OK: true, PID: os.Getpid(), ScopedPolicy: true, SessionPolicyVersion: 2}
 		if h.listeners != nil {
 			resp.Listeners = h.listeners()
 		}
@@ -200,6 +212,12 @@ func handleControl(conn net.Conn, h controlHandlers, logf func(string, ...any)) 
 			return
 		}
 		_ = c.send(controlResponse{OK: true, Addr: addr})
+	case controlOpExternal:
+		if h.external == nil {
+			_ = c.send(controlResponse{Error: "approval provider unavailable"})
+			return
+		}
+		h.external(req.Session, c)
 	case controlOpEgress:
 		if h.egress == nil {
 			_ = c.send(controlResponse{Error: "this proxy asks nobody about hosts"})
@@ -255,8 +273,8 @@ func requireSessionPolicy(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	if resp.SessionPolicyVersion != 1 {
-		return fmt.Errorf("running proxy does not support session policy; stop it explicitly before starting a scoped session")
+	if resp.SessionPolicyVersion != 2 {
+		return errors.New("running proxy lacks scoped approval support; use isolated state or schedule an upgrade after stopping its sessions")
 	}
 	return nil
 }

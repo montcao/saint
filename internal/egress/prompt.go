@@ -28,10 +28,14 @@ const (
 	AnswerDeny
 	// AnswerAlways permits the host and is saved, so it is never asked again.
 	AnswerAlways
+	// AnswerOnce releases only the currently coalesced request group.
+	AnswerOnce
 )
 
 func (a Answer) String() string {
 	switch a {
+	case AnswerOnce:
+		return "allow once"
 	case AnswerAlways:
 		return "allow always"
 	case AnswerDeny:
@@ -46,6 +50,7 @@ func (a Answer) String() string {
 // and a person should be asked once.
 type Question struct {
 	ID        uint64
+	PolicyID  string
 	SessionID string
 	Host      string
 	// AskedAt is when the guest started waiting.
@@ -95,6 +100,10 @@ func New(notify func(sessionID string)) *Broker {
 // is no longer anyone the answer could help, and the question is withdrawn
 // rather than left for a person to decide something that no longer matters.
 func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
+	return b.AskScoped(ctx, sessionID, host, "")
+}
+
+func (b *Broker) AskScoped(ctx context.Context, sessionID, host, policyID string) Answer {
 	if b == nil {
 		return AnswerUnanswered
 	}
@@ -105,7 +114,7 @@ func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
 		return AnswerUnanswered
 	}
 	b.mu.Lock()
-	q, joined := b.find(sessionID, host)
+	q, joined := b.find(sessionID, host, policyID)
 	if !joined {
 		if len(b.pending) >= MaxPending {
 			b.mu.Unlock()
@@ -114,6 +123,7 @@ func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
 		b.nextID++
 		q = &Question{
 			ID:        b.nextID,
+			PolicyID:  policyID,
 			SessionID: sessionID,
 			Host:      host,
 			AskedAt:   b.now(),
@@ -149,9 +159,9 @@ func (b *Broker) Ask(ctx context.Context, sessionID, host string) Answer {
 }
 
 // find returns the open question for a session and host. Callers hold b.mu.
-func (b *Broker) find(sessionID, host string) (*Question, bool) {
+func (b *Broker) find(sessionID, host, policyID string) (*Question, bool) {
 	for _, id := range b.order {
-		if q := b.pending[id]; q != nil && q.SessionID == sessionID && q.Host == host {
+		if q := b.pending[id]; q != nil && q.SessionID == sessionID && q.Host == host && q.PolicyID == policyID {
 			return q, true
 		}
 	}
@@ -192,11 +202,11 @@ func (b *Broker) AnswerBeforeRelease(question Question, answer Answer, commit fu
 	}
 	b.mu.Lock()
 	q := b.pending[question.ID]
-	if q == nil || q.SessionID != question.SessionID || q.Host != question.Host || !q.Deadline.Equal(question.Deadline) {
+	if q == nil || q.SessionID != question.SessionID || q.Host != question.Host || q.PolicyID != question.PolicyID || !q.Deadline.Equal(question.Deadline) {
 		b.mu.Unlock()
 		return false
 	}
-	valid := (answer == AnswerAlways || answer == AnswerDeny) && b.now().Before(q.Deadline) && q.ctx.Err() == nil
+	valid := (answer == AnswerOnce || answer == AnswerDeny || (answer == AnswerAlways && q.PolicyID == "")) && b.now().Before(q.Deadline) && q.ctx.Err() == nil
 	if !valid {
 		answer = AnswerUnanswered
 	}

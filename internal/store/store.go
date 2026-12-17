@@ -239,6 +239,9 @@ func (s *Store) LoadSessionsWithWarnings() ([]Session, []string, error) {
 			warnings = append(warnings, "skipped session with invalid agent image identity")
 			continue
 		}
+		if err := s.checkEgressPolicyRecord(session, false); err != nil {
+			return nil, nil, err
+		}
 		sessions = append(sessions, session)
 	}
 	return sessions, warnings, nil
@@ -256,6 +259,11 @@ func quoteTruncated(value string, maxLen int) string {
 func (s *Store) SaveSessions(sessions []Session) error {
 	if err := s.Ensure(); err != nil {
 		return err
+	}
+	for _, row := range sessions {
+		if err := s.checkEgressPolicyRecord(row, false); err != nil {
+			return err
+		}
 	}
 	return writeJSONAtomic(s.paths.SessionsPath, sessions, 0o600)
 }

@@ -84,8 +84,9 @@ type egressPrompter struct {
 	// questions changed.
 	syncMu sync.Mutex
 
-	mu    sync.Mutex
-	state map[string]*promptState
+	mu       sync.Mutex
+	state    map[string]*promptState
+	external map[string]context.Context
 }
 
 // promptState is what has been shown for one session.
@@ -107,12 +108,15 @@ func newEgressPrompter(st *store.Store, logf func(string, ...any)) *egressPrompt
 			if err != nil {
 				return store.Session{}, false
 			}
+			var found store.Session
+			count := 0
 			for _, s := range sessions {
 				if s.ID == id {
-					return s, true
+					found = s
+					count++
 				}
 			}
-			return store.Session{}, false
+			return found, count == 1
 		},
 		allow: func(host string) error {
 			_, err := st.AllowHost(host)
@@ -138,6 +142,10 @@ func newEgressPrompter(st *store.Store, logf func(string, ...any)) *egressPrompt
 
 // Ask is the proxy's ForwardConfig.Ask.
 func (p *egressPrompter) Ask(ctx context.Context, sessionID, host string) proxy.Decision {
+	return p.ask(ctx, sessionID, host, "")
+}
+
+func (p *egressPrompter) ask(ctx context.Context, sessionID, host, policyID string) proxy.Decision {
 	session, ok := p.session(sessionID)
 	if !ok || session.Herdr == nil || session.Herdr.PaneID == "" {
 		p.logf("session=%s denied %s: no herdr pane to ask in (allow it with: saint allow %s)", sessionID, host, host)
@@ -149,8 +157,8 @@ func (p *egressPrompter) Ask(ctx context.Context, sessionID, host string) proxy.
 	st.agent = agentName(session)
 	p.mu.Unlock()
 
-	switch p.broker.Ask(ctx, sessionID, host) {
-	case egress.AnswerAlways:
+	switch p.broker.AskScoped(ctx, sessionID, host, policyID) {
+	case egress.AnswerAlways, egress.AnswerOnce:
 		return proxy.DecisionAllow
 	case egress.AnswerDeny:
 		return proxy.DecisionDeny
@@ -296,7 +304,11 @@ func (p *egressPrompter) herdr(pane store.HerdrPane, args ...string) error {
 // answers. It returns when nothing is pending or the prompt goes away; a
 // prompt closed with questions still open has refused them.
 func (p *egressPrompter) servePrompt(sessionID string, conn *controlConn) {
-	session, _ := p.session(sessionID)
+	session, ok := p.session(sessionID)
+	if !ok || (session.EgressPolicy != nil && (session.EgressPolicy.Validate() != nil || session.EgressPolicy.Provider != "herdr")) {
+		_ = conn.send(controlResponse{Error: "session has no herdr approval policy"})
+		return
+	}
 	name := session.Name
 	if name == "" {
 		name = sessionID
@@ -351,7 +363,7 @@ func (p *egressPrompter) servePrompt(sessionID string, conn *controlConn) {
 		}
 		q := pending[0]
 		if err := conn.send(controlResponse{OK: true, Question: &controlQuestion{
-			ID: q.ID, SessionID: sessionID, SessionName: name, Host: q.Host, Deadline: q.Deadline,
+			ID: q.ID, PolicyID: q.PolicyID, SessionID: sessionID, SessionName: name, Host: q.Host, Deadline: q.Deadline,
 		}}); err != nil {
 			return
 		}
@@ -364,10 +376,13 @@ func (p *egressPrompter) servePrompt(sessionID string, conn *controlConn) {
 			answer := egress.AnswerDeny
 			if a.Allow {
 				answer = egress.AnswerAlways
+				if q.PolicyID != "" {
+					answer = egress.AnswerOnce
+				}
 
 			}
 			if p.broker.AnswerBeforeRelease(q, answer, func() {
-				if a.Allow {
+				if a.Allow && q.PolicyID == "" {
 					if err := p.allow(q.Host); err != nil {
 						p.logf("saving host allow failed: %v", err)
 					}

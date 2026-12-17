@@ -152,3 +152,14 @@ executable remains not ready until its runtime and recovery gates are met.
 Every credential-shaped string in the tests is a fixture. If you believe you
 have found a real key, token, or personal detail committed here, report it
 through the same private channel rather than opening an issue.
+
+### Explicit session destination policy
+
+An explicitly selected [session network policy](docs/guide/session-network-policy.md)
+replaces installation-wide and shipped destination rules for that session,
+including provider API routes before credentials are accessed. Approvals are
+bound to its policy, request, destination and deadline and grant only a current
+request group. The external provider uses the private host control socket;
+malformed, expired, disconnected or absent approval providers deny access.
+Model API authorization remains a separate credential boundary. This does not
+claim native network qualification or replace the planned Rust runtime gates.
